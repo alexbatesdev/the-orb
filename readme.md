@@ -11,11 +11,20 @@ using Python from `PATH`. Install dependencies into the interpreter it will use.
 Stop the bot with Ctrl+C. `python bot.py` and `python -m wisest_wizard` also
 remain available.
 
-There is no separate development mode yet: running the script locally connects
-to Discord using the configured token, just as it does on a server. For safe
-local testing, use a separate Discord bot/token and a separate `DATABASE_PATH`
-in your local environment. Do not run two bot processes against the same
-database.
+For development, `bash start.sh --reload` restarts the bot after changes to
+Python, JSON, SQL, or text files in `wisest_wizard/`, or changes to `bot.py`
+or `.env`. It polls for additions, changes, and deletions; generated caches,
+the database, tests, and dependency files are not watched. Dependency changes
+must be installed separately, and changes to the reloader itself require
+restarting the script manually. Editing an already-applied migration does not
+reapply it. Ctrl+C stops the watcher and bot.
+
+Both modes connect to Discord using the configured token, just as they do on
+a server. For safe local testing, use a separate Discord bot/token and a
+separate `DATABASE_PATH` in your local environment. Do not run two bot processes
+against the same database or use the same test token alongside another bot.
+Reloading requests a clean shutdown first; in-progress operations may still be
+interrupted, and if shutdown times out, the process is forcibly stopped.
 
 On startup, the bot validates its environment, opens the SQLite database at
 `DATABASE_PATH` (default: `data/wisest-wizard.sqlite3`), and applies any pending
@@ -41,16 +50,19 @@ one second and can be tuned with `WISDOM_MESSAGE_COOLDOWN_SECONDS`.
 Wisdom decays lazily after the configured grace period. `i cast check wisdom` shows
 the caller's current value as a number, without a percentage or another
 member's value. `i cast check wis` and `i cast chwi` are shortcuts for the
-same check; all three also work with the `cast` prefix. Use
+same check; all three also work with the `cast` prefix. To see the bot's
+wisdom, use `i cast check wisdom @bot` (or its name or user ID). Use
 `i cast +rep username` or `i cast -rep username` to add
 or remove one point of wisdom; both commands share a per-giver, per-server
-24-hour cooldown by default and only accept current human server members.
+24-hour cooldown by default and accept current human server members and this
+bot, but not other bots. The bot's wisdom never decays and is changed only by
+people giving it reputation; bot messages are not scored.
 Set `WISDOM_REPUTATION_COOLDOWN_SECONDS` to change it. Remaining time is
 displayed in hours, minutes, and seconds, rounded up to the next second. Names are
 case-insensitive and can be partial usernames or display names. An exact match
-takes precedence; ambiguous matches require a more specific name or user ID.
-Mentions and user IDs also work without requiring a ping. Wisdom cannot fall
-below zero.
+takes precedence, then the shortest matching name; tied matches are selected
+randomly. Use a mention or user ID to target a specific member. Successful
+reputation commands ping the resolved member. Wisdom cannot fall below zero.
 
 The remaining scoring, decay, reputation, and shared reward-service settings
 are listed in `.env.example`. The message and reputation cooldowns, score
@@ -89,15 +101,20 @@ same database transaction when both must succeed together. Scheduled handlers
 must be registered by a bounded effect type and be safe to retry: a crash
 after a Discord side effect but before its completion is recorded can result
 in at-least-once delivery. Run a single bot process against a database; the
-scheduler recovers all in-flight rows during startup and is not designed for
-multiple active bot processes sharing the same SQLite file. Interaction events
-use a bounded event-type enum and unique event IDs so future reward handling
-can identify duplicate events without storing generic event payloads now.
+scheduler recovers in-flight rows and pauses remaining timer durations during
+bot downtime. A clean shutdown records the exact stop time; after an unclean
+shutdown, a heartbeat provides the downtime estimate. The scheduler is not
+designed for multiple active bot processes sharing the same SQLite file.
+Interaction events use a bounded event-type enum and unique event IDs so reward
+handling can identify duplicate events without storing generic event payloads.
 
-Future wisdom grants use `WisdomRewardService` with a typed interaction event,
-source enum, unique event ID, and identifier-only context. Each event type has
-its own per-user/guild cooldown; the service is available for later phases but
-does not award item, crafting, game, or dungeon rewards on its own.
+Phase 2 explicit item wisdom effects and crafting call `WisdomRewardService`
+with typed interaction events, source enums, stable event IDs, and
+identifier-only context. Each automatic reward event type has its own
+per-user/guild cooldown; explicit item wisdom effects are not subject to that
+reward cooldown. Later phases should use the same
+service for game, daily, and dungeon rewards rather than modifying wisdom
+directly.
 
 Commands can declare multiword names and aliases directly with
 `@commands.command(name="check wisdom", aliases=["check wis", "chwi"])`.
@@ -106,6 +123,93 @@ words, and selects the longest registered phrase before handing any remaining
 arguments to Discord.py. Declare phrases using single spaces between words;
 duplicate command names or aliases fail registration. Standard command checks,
 cooldowns, and help apply.
+
+## Items and crafting
+
+Item definitions have stable IDs and exact, case-sensitive display names.
+Inventories are isolated by server and member. Stacks and total inventory size
+are uncapped; quantities must be positive whole numbers. An omitted quantity
+means one. Members use exact item names rather than IDs. Recipients can be
+identified by a mention or a case-insensitive substring of their username or
+server display name. Exact names win, followed by the shortest matching name;
+ties are selected randomly, so use a mention to target a specific member.
+Self-gifts do not transfer items; they produce a playful response that alternates
+hands for each member per server while the bot is running. As a rejected
+transfer, a self-gift does not check item ownership. Bot recipients are rejected.
+Successful gifts and administrator spawn/destroy commands ping the resolved
+recipient or target.
+
+Use these commands:
+
+- `i cast check inventory` to view your items and quantities in an embed.
+  Its accent matches your displayed server role color; large inventories are
+  sent as multiple pages. Emoji in item names are displayed as part of the name.
+- `i cast give Item Name to @member [quantity]` to transfer items immediately.
+- `i cast toss Item Name [quantity]` to remove items.
+- `i cast use Item Name` to use one item.
+- `i cast recipes` to view ingredients, outputs, and durations.
+- `i cast craft Recipe Name [quantity]` to craft; use `as Unique Name` before
+  the optional quantity when a recipe creates a unique item.
+- `i cast check crafting` to inspect crafts in progress and any failed crafts.
+
+Enter quantities as plain numbers, such as `i cast give Orb to @member 3`.
+For `give`, `toss`, and `craft`, a final number is interpreted as the quantity.
+If the target, item, recipe, or unique output name ends in a separate number,
+add an explicit quantity, for example `i cast toss Orb 2 1` for one `Orb 2`.
+
+Transfers and successful inventory operations update state and the item
+transaction history atomically. User-created unique instances have names that
+are unique across the server; users select them by name, while internal IDs are
+kept for persistence and administrator operations. Administrative `spawn item`
+and `destroy item` require the Discord `Administrator` permission and accept an
+item ID or exact name. For example:
+
+```text
+i cast spawn item @member 3 moonpetal
+i cast destroy item @member 1 moonpetal
+```
+
+The Phase 2 starter items are:
+
+- **Orb:** returns one short, randomly selected vision from a fixed message pool.
+- **Fortune Draught:** returns a short fortune from a fixed message pool.
+- **Security Scroll:** displays the planned fixed passkey response; it does not
+  implement the later security mechanics.
+- **Wisdom Draught:** grants a wisdom effect on every use, currently using the
+  configured `WISDOM_REWARD_GAIN`.
+- **Basic Spell Tome:** spell unlocks are a Phase 3 feature. Using this tome
+  reports that it is unavailable and does not consume it.
+
+Using an item does not automatically award wisdom; only an explicit item effect
+can do so. Items can have individual per-user, per-server use cooldowns.
+Successful crafts may grant wisdom subject to the crafting reward cooldown;
+a cooldown-limited reward does not undo a successful craft. Item consumption,
+cooldowns, item history, and eligible wisdom rewards are committed before the
+bot sends its Discord response; a Discord send failure does not restore an
+item or retry the side effect.
+
+The starter recipes are:
+
+- **Fortune Draught:** one Clear Water and one Moonpetal; crafted immediately.
+- **Wisdom Draught:** one Clear Water and two Moonpetals; takes 60 seconds of
+  bot uptime. Remaining time pauses while the bot is offline, including across
+  restarts.
+
+When a recipe lacks ingredients, the bot lists each missing item and the
+additional quantity needed for the requested batch; no ingredients are consumed.
+Timed ingredients are consumed when the job starts. Outputs become available
+when the scheduled completion transaction succeeds. Crafted item values are
+stored as reference values for a future economy only; Phase 2 does not add
+Gold, selling, shops, or a gold ledger. Ingredient acquisition is through
+administrator spawning until later gameplay systems provide other sources.
+Orb visions and fortunes are intentionally small Phase 2 behaviors, not the
+full Phase 3 spell systems.
+
+Each member can have one timed craft in progress per server. A batch counts as
+one craft, and immediate recipes do not use a slot. Completed, failed, and
+cancelled crafts no longer occupy a slot; failed crafts remain visible in
+`check crafting` so the problem can be reported. Additional crafting slots
+from upgrades or equipment are a future possibility, not implemented yet.
 
 ## Planned features
 

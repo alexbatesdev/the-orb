@@ -257,6 +257,48 @@ class WisdomServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot_result.reason, "bot_target")
         self.assertTrue(valid.accepted)
 
+    async def test_bot_reputation_never_decays_and_remains_guild_scoped(self) -> None:
+        service = WisdomService(
+            self.database, self.settings, self.cooldowns, bot_user_id=lambda: 999
+        )
+        self.assertTrue((await service.change_reputation(
+            1, 10, 999, 1, recipient_is_bot=True, now=100
+        )).accepted)
+        later = 100 + 365 * 86400
+        self.assertEqual(await service.get_value(1, 999, now=later), 1)
+        self.assertEqual(await service.get_value(2, 999, now=later), 0)
+        restarted = WisdomService(
+            self.database, self.settings, self.cooldowns, bot_user_id=lambda: 999
+        )
+        self.assertEqual(await restarted.get_value(1, 999, now=later), 1)
+        blocked = await service.change_reputation(1, 10, 999, -1, recipient_is_bot=True, now=101)
+        self.assertEqual(blocked.reason, "cooldown")
+        self.assertEqual(blocked.value, 1)
+        result = await service.change_reputation(1, 11, 999, -1, recipient_is_bot=True, now=later)
+        self.assertEqual(result.value, 0)
+        self.assertEqual(result.amount, 1)
+        self.assertEqual(len(await self.database.fetch_all("SELECT * FROM reputation_ledger")), 2)
+
+    async def test_bot_account_cannot_gain_message_or_interaction_wisdom(self) -> None:
+        service = WisdomService(
+            self.database, self.settings, self.cooldowns, bot_user_id=lambda: 999
+        )
+        rewards = WisdomRewardService(service)
+        with self.assertRaisesRegex(ValueError, "cannot earn wisdom from messages"):
+            await service.process_message(1, 999, "hello", now=100)
+        event = InteractionEvent(
+            InteractionEventType.ITEM_CRAFTED,
+            actor_id=999,
+            guild_id=1,
+            source=InteractionSource.CRAFTING,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot earn interaction wisdom"):
+            await rewards.grant(event, now=100)
+        with self.assertRaisesRegex(ValueError, "cannot give reputation"):
+            await service.change_reputation(1, 999, 10, 1, now=100)
+        self.assertEqual(await service.get_value(1, 999, now=100), 0)
+        self.assertEqual(await self.database.fetch_all("SELECT * FROM wisdom_ledger"), [])
+
     async def test_reputation_never_reduces_wisdom_below_zero(self) -> None:
         result = await self.wisdom.change_reputation(1, 10, 20, -1, now=100)
         self.assertTrue(result.accepted)
@@ -278,21 +320,21 @@ class WisdomServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reward_is_idempotent_and_limited_by_typed_source(self) -> None:
         event = InteractionEvent(
-            InteractionEventType.ITEM_USED,
+            InteractionEventType.ITEM_CRAFTED,
             actor_id=10,
             guild_id=1,
-            source=InteractionSource.INVENTORY,
-            context={"item_id": "potion-1"},
+            source=InteractionSource.CRAFTING,
+            context={"recipe_id": "potion-1"},
             event_id="event-1",
         )
         granted = await self.rewards.grant(event, now=100)
         duplicate = await self.rewards.grant(event, now=100)
         another_source = InteractionEvent(
-            InteractionEventType.ITEM_USED,
+            InteractionEventType.ITEM_CRAFTED,
             actor_id=10,
             guild_id=1,
-            source=InteractionSource.INVENTORY,
-            context={"item_id": "potion-2"},
+            source=InteractionSource.CRAFTING,
+            context={"recipe_id": "potion-2"},
             event_id="event-2",
         )
         limited = await self.rewards.grant(another_source, now=101)
@@ -315,18 +357,40 @@ class WisdomServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reward_context_cannot_store_message_content(self) -> None:
         event = InteractionEvent(
-            InteractionEventType.ITEM_USED,
+            InteractionEventType.ITEM_CRAFTED,
             actor_id=10,
             guild_id=1,
-            source=InteractionSource.INVENTORY,
+            source=InteractionSource.CRAFTING,
             context={"message_content": "private text"},
         )
         with self.assertRaises(ValueError):
             await self.rewards.grant(event, now=100)
 
+    async def test_item_wisdom_effect_is_idempotent_without_a_cooldown(self) -> None:
+        event = InteractionEvent(
+            InteractionEventType.ITEM_WISDOM_EFFECT,
+            actor_id=10,
+            guild_id=1,
+            source=InteractionSource.INVENTORY,
+            context={"item_id": "wisdom_draught"},
+            event_id="effect-1",
+        )
+        self.assertTrue((await self.rewards.grant(event, now=100)).granted)
+        self.assertEqual((await self.rewards.grant(event, now=100)).reason, "duplicate_event")
+        next_event = InteractionEvent(
+            InteractionEventType.ITEM_WISDOM_EFFECT,
+            actor_id=10,
+            guild_id=1,
+            source=InteractionSource.INVENTORY,
+            context={"item_id": "wisdom_draught"},
+            event_id="effect-2",
+        )
+        self.assertTrue((await self.rewards.grant(next_event, now=100)).granted)
+        self.assertEqual(await self.wisdom.get_value(1, 10, now=100), 1.0)
+
     async def test_reward_event_requires_matching_typed_source(self) -> None:
         event = InteractionEvent(
-            InteractionEventType.ITEM_USED,
+            InteractionEventType.ITEM_CRAFTED,
             actor_id=10,
             guild_id=1,
             source=InteractionSource.GAME,
@@ -337,10 +401,10 @@ class WisdomServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_reward_ledger_rolls_back_cooldown_and_wisdom(self) -> None:
         event = InteractionEvent(
-            InteractionEventType.ITEM_USED,
+            InteractionEventType.ITEM_CRAFTED,
             actor_id=10,
             guild_id=1,
-            source=InteractionSource.INVENTORY,
+            source=InteractionSource.CRAFTING,
             event_id="event-5",
         )
         await self.database.connection.execute(
@@ -355,6 +419,16 @@ class WisdomServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.database.connection.execute("DROP TRIGGER fail_reward_ledger")
         result = await self.rewards.grant(event, now=100)
         self.assertTrue(result.granted)
+
+    async def test_item_use_is_not_a_wisdom_reward_event(self) -> None:
+        event = InteractionEvent(
+            InteractionEventType.ITEM_USED,
+            actor_id=10,
+            guild_id=1,
+            source=InteractionSource.INVENTORY,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot grant wisdom"):
+            await self.rewards.grant(event, now=100)
 
 
 class WisdomCogTests(unittest.IsolatedAsyncioTestCase):

@@ -11,6 +11,7 @@ class InteractionEventType(StrEnum):
     MESSAGE_ACTIVITY = "message_activity"
     REPUTATION_GIVEN = "reputation_given"
     ITEM_USED = "item_used"
+    ITEM_WISDOM_EFFECT = "item_wisdom_effect"
     ITEM_CRAFTED = "item_crafted"
     GAME_COMPLETED = "game_completed"
     DAILY_CLAIMED = "daily_claimed"

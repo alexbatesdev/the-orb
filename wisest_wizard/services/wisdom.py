@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any
@@ -25,7 +25,7 @@ from wisest_wizard.services.events import (
 )
 
 _REWARD_SOURCES = {
-    InteractionEventType.ITEM_USED: InteractionSource.INVENTORY,
+    InteractionEventType.ITEM_WISDOM_EFFECT: InteractionSource.INVENTORY,
     InteractionEventType.ITEM_CRAFTED: InteractionSource.CRAFTING,
     InteractionEventType.GAME_COMPLETED: InteractionSource.GAME,
     InteractionEventType.DAILY_CLAIMED: InteractionSource.DAILY,
@@ -74,10 +74,16 @@ class WisdomService:
         database: Database,
         settings: WisdomSettings,
         cooldowns: PersistentCooldowns,
+        *,
+        bot_user_id: Callable[[], int | None] | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
         self.cooldowns = cooldowns
+        self._bot_user_id = bot_user_id
+
+    def is_bot_account(self, user_id: int) -> bool:
+        return self._bot_user_id is not None and self._bot_user_id() == user_id
 
     async def get_value(
         self, guild_id: int, user_id: int, *, now: float | None = None
@@ -88,7 +94,7 @@ class WisdomService:
             "SELECT value, last_active FROM wisdom WHERE guild_id = ? AND user_id = ?",
             (str(guild_id), str(user_id)),
         )
-        return 0.0 if row is None else self._decayed_value(row, current_time)
+        return 0.0 if row is None else self._decayed_value(row, current_time, user_id)
 
     async def process_message(
         self,
@@ -99,6 +105,8 @@ class WisdomService:
         now: float | None = None,
     ) -> WisdomMessageResult:
         _validate_identity(guild_id, user_id)
+        if self.is_bot_account(user_id):
+            raise ValueError("The bot account cannot earn wisdom from messages.")
         current_time = _current_time(now)
         scored_text = content[: self.settings.max_chars]
         score = raw_score(scored_text, max_chars=self.settings.max_chars)
@@ -127,7 +135,7 @@ class WisdomService:
                 )
 
             row = await self._fetch_wisdom(connection, guild_id, user_id)
-            value = 0.0 if row is None else self._decayed_value(row, current_time)
+            value = 0.0 if row is None else self._decayed_value(row, current_time, user_id)
             earned = message_quality > 0 and cooldown.acquired
             amount = self.settings.gain * message_quality if earned else 0.0
             if earned:
@@ -195,7 +203,9 @@ class WisdomService:
             raise ValueError("Reputation direction must be -1 or 1.")
         if giver_id == recipient_id:
             return ReputationResult(False, 0.0, 0.0, reason="self_target")
-        if recipient_is_bot:
+        if self.is_bot_account(giver_id):
+            raise ValueError("The bot account cannot give reputation.")
+        if recipient_is_bot and not self.is_bot_account(recipient_id):
             return ReputationResult(False, 0.0, 0.0, reason="bot_target")
 
         current_time = _current_time(now)
@@ -211,13 +221,13 @@ class WisdomService:
             )
             if not cooldown.acquired:
                 row = await self._fetch_wisdom(connection, guild_id, recipient_id)
-                value = 0.0 if row is None else self._decayed_value(row, current_time)
+                value = 0.0 if row is None else self._decayed_value(row, current_time, recipient_id)
                 return ReputationResult(
                     False, 0.0, value, cooldown.retry_after, reason="cooldown"
                 )
 
             row = await self._fetch_wisdom(connection, guild_id, recipient_id)
-            value = 0.0 if row is None else self._decayed_value(row, current_time)
+            value = 0.0 if row is None else self._decayed_value(row, current_time, recipient_id)
             requested = self.settings.reputation_change
             next_value = max(0.0, value + direction * requested)
             amount = abs(next_value - value)
@@ -269,7 +279,9 @@ class WisdomService:
             (str(guild_id), str(user_id), value, last_active),
         )
 
-    def _decayed_value(self, row: Any, now: float) -> float:
+    def _decayed_value(self, row: Any, now: float, user_id: int) -> float:
+        if self.is_bot_account(user_id):
+            return row["value"]
         elapsed = max(0.0, now - row["last_active"])
         idle_days = elapsed / 86400
         decay_days = max(0.0, idle_days - self.settings.grace_days)
@@ -287,6 +299,16 @@ class WisdomRewardService:
     async def grant(
         self, event: InteractionEvent, *, now: float | None = None
     ) -> WisdomRewardResult:
+        async with self.wisdom.database.transaction() as connection:
+            return await self.grant_in_transaction(connection, event, now=now)
+
+    async def grant_in_transaction(
+        self,
+        connection: aiosqlite.Connection,
+        event: InteractionEvent,
+        *,
+        now: float | None = None,
+    ) -> WisdomRewardResult:
         if not isinstance(event, InteractionEvent):
             raise ValueError("Wisdom rewards require an InteractionEvent.")
         expected_source = _REWARD_SOURCES.get(event.event_type)
@@ -297,30 +319,31 @@ class WisdomRewardService:
         if event.guild_id is None:
             raise ValueError("Wisdom reward events must be associated with a guild.")
         _validate_identity(event.guild_id, event.actor_id)
+        if self.wisdom.is_bot_account(event.actor_id):
+            raise ValueError("The bot account cannot earn interaction wisdom.")
         if not _SAFE_IDENTIFIER.fullmatch(event.event_id):
             raise ValueError("Wisdom reward event ID must be a non-empty identifier.")
         context_json = _serialize_safe_context(event.context)
         current_time = _current_time(now)
         settings = self.wisdom.settings
 
-        async with self.wisdom.database.transaction() as connection:
-            duplicate = await (
-                await connection.execute(
-                    "SELECT 1 FROM wisdom_ledger WHERE event_id = ?",
-                    (event.event_id,),
-                )
-            ).fetchone()
-            if duplicate is not None:
-                row = await self.wisdom._fetch_wisdom(
-                    connection, event.guild_id, event.actor_id
-                )
-                value = (
-                    0.0 if row is None else self.wisdom._decayed_value(row, current_time)
-                )
-                return WisdomRewardResult(
-                    False, 0.0, value, reason="duplicate_event"
-                )
+        duplicate = await (
+            await connection.execute(
+                "SELECT 1 FROM wisdom_ledger WHERE event_id = ?",
+                (event.event_id,),
+            )
+        ).fetchone()
+        if duplicate is not None:
+            row = await self.wisdom._fetch_wisdom(
+                connection, event.guild_id, event.actor_id
+            )
+            value = (
+                0.0 if row is None else self.wisdom._decayed_value(row, current_time, event.actor_id)
+            )
+            return WisdomRewardResult(False, 0.0, value, reason="duplicate_event")
 
+        cooldown = CooldownResult(True, 0.0)
+        if event.event_type is not InteractionEventType.ITEM_WISDOM_EFFECT:
             cooldown = await self.wisdom.cooldowns.acquire_in_transaction(
                 connection,
                 f"wisdom.reward.{event.event_type.value}",
@@ -330,50 +353,50 @@ class WisdomRewardService:
                 user_id=event.actor_id,
                 now=current_time,
             )
-            row = await self.wisdom._fetch_wisdom(
-                connection, event.guild_id, event.actor_id
-            )
-            value = (
-                0.0 if row is None else self.wisdom._decayed_value(row, current_time)
-            )
-            if not cooldown.acquired:
-                return WisdomRewardResult(
-                    False,
-                    0.0,
-                    value,
-                    cooldown.retry_after,
-                    reason="cooldown",
-                )
-
-            amount = settings.reward_gain
-            value += amount
-            if not isfinite(value):
-                raise ValueError("Wisdom value exceeded the supported numeric range.")
-            await self.wisdom._upsert_value(
-                connection,
-                event.guild_id,
-                event.actor_id,
+        row = await self.wisdom._fetch_wisdom(
+            connection, event.guild_id, event.actor_id
+        )
+        value = (
+            0.0 if row is None else self.wisdom._decayed_value(row, current_time, event.actor_id)
+        )
+        if not cooldown.acquired:
+            return WisdomRewardResult(
+                False,
+                0.0,
                 value,
-                self.wisdom._activity_time(row, current_time),
+                cooldown.retry_after,
+                reason="cooldown",
             )
-            await connection.execute(
-                """
-                INSERT INTO wisdom_ledger (
-                    guild_id, user_id, amount, source, event_type, event_id,
-                    context_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(event.guild_id),
-                    str(event.actor_id),
-                    amount,
-                    event.source.value,
-                    event.event_type.value,
-                    event.event_id,
-                    context_json,
-                    current_time,
-                ),
-            )
+
+        amount = settings.reward_gain
+        value += amount
+        if not isfinite(value):
+            raise ValueError("Wisdom value exceeded the supported numeric range.")
+        await self.wisdom._upsert_value(
+            connection,
+            event.guild_id,
+            event.actor_id,
+            value,
+            self.wisdom._activity_time(row, current_time),
+        )
+        await connection.execute(
+            """
+            INSERT INTO wisdom_ledger (
+                guild_id, user_id, amount, source, event_type, event_id,
+                context_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(event.guild_id),
+                str(event.actor_id),
+                amount,
+                event.source.value,
+                event.event_type.value,
+                event.event_id,
+                context_json,
+                current_time,
+            ),
+        )
         return WisdomRewardResult(True, amount, value)
 
 

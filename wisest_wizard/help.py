@@ -42,8 +42,14 @@ class WizardHelpCommand(commands.DefaultHelpCommand):
         for command in command_list:
             entry = f"- `{command.name}`"
             if command.short_doc:
-                entry += f" - {command.short_doc}"
-            self.paginator.add_line(self.shorten_text(entry))
+                description = command.short_doc.replace("`", "")
+                prefix = f"{entry} - "
+                available = self.width - len(prefix)
+                if available > 3 and len(description) > available:
+                    description = description[: available - 3].rstrip() + "..."
+                if available > 3:
+                    entry = prefix + description
+            self.paginator.add_line(entry)
 
     def add_command_formatting(self, command: commands.Command, /) -> None:
         if command.description:

@@ -1,4 +1,5 @@
 import asyncio
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +38,12 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
         ).fetchall()
         self.assertEqual(
             [row["version"] for row in rows],
-            ["0001_foundation.sql", "0002_wisdom.sql"],
+            [
+                "0001_foundation.sql",
+                "0002_wisdom.sql",
+                "0003_items.sql",
+                "0004_wisdom_draught_description.sql",
+            ],
         )
 
     async def test_migrations_fail_if_an_applied_file_is_missing(self) -> None:
@@ -60,6 +66,34 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
                 )
             with self.assertRaisesRegex(DatabaseError, "missing"):
                 await database.migrate()
+        finally:
+            await database.close()
+
+    async def test_wisdom_draught_description_migration_upgrades_existing_database(self) -> None:
+        migrations_dir = Path(self.temp_dir.name) / "upgrade-migrations"
+        migrations_dir.mkdir()
+        source = self.database.migrations_dir
+        for name in ("0001_foundation.sql", "0002_wisdom.sql", "0003_items.sql"):
+            shutil.copyfile(source / name, migrations_dir / name)
+        database = Database(Path(self.temp_dir.name) / "upgrade.sqlite3", migrations_dir)
+        await database.open()
+        try:
+            await database.migrate()
+            await database.connection.execute(
+                "UPDATE item_recipes SET description = 'Custom description' "
+                "WHERE recipe_id = 'wisdom_draught'"
+            )
+            name = "0004_wisdom_draught_description.sql"
+            shutil.copyfile(source / name, migrations_dir / name)
+            await database.migrate()
+            item = await database.fetch_one(
+                "SELECT description FROM item_definitions WHERE item_id = 'wisdom_draught'"
+            )
+            recipe = await database.fetch_one(
+                "SELECT description FROM item_recipes WHERE recipe_id = 'wisdom_draught'"
+            )
+            self.assertEqual(item["description"], "A potion that grants a small amount of wisdom when used.")
+            self.assertEqual(recipe["description"], "Custom description")
         finally:
             await database.close()
 
@@ -272,10 +306,21 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(bot.get_command("health"))
             self.assertIsNotNone(bot.get_command("check"))
             self.assertIsNotNone(bot.get_command("check wisdom"))
+            self.assertIsNotNone(bot.get_command("check inventory"))
+            self.assertIsNotNone(bot.get_command("check crafting"))
+            self.assertIsNotNone(bot.get_command("give"))
+            self.assertIsNotNone(bot.get_command("recipes"))
+            self.assertIsNotNone(bot.get_command("spawn item"))
+            self.assertIsNotNone(bot.get_command("destroy item"))
             self.assertIsNone(bot.get_command("karma"))
             self.assertIsNone(bot.get_command("rep"))
             self.assertIsNotNone(bot.get_command("+rep"))
             self.assertIsNotNone(bot.get_command("-rep"))
+            items_cog = bot.get_cog("Items")
+            self.assertIsNotNone(items_cog)
+            await bot.remove_cog("Items")
+            self.assertIsNone(bot.get_command("check inventory"))
+            self.assertIsNone(bot.get_command("check crafting"))
         finally:
             await bot.close()
 

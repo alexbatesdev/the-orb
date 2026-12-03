@@ -56,6 +56,17 @@ class Database:
         async with self._transaction_lock:
             return await (await self.connection.execute(query, parameters)).fetchone()
 
+    async def fetch_all(
+        self, query: str, parameters: Sequence[object] = ()
+    ) -> list[aiosqlite.Row]:
+        async with self._transaction_lock:
+            return await (await self.connection.execute(query, parameters)).fetchall()
+
+    @asynccontextmanager
+    async def read_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        async with self._transaction_lock:
+            yield self.connection
+
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
         connection = self.connection

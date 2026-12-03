@@ -18,9 +18,12 @@ It is intentionally separate from the feature backlog in `readme.md`.
 - Wisdom is an unbounded, nonnegative floating-point total. Quality-normalized
   message rewards and the shared reward service add points; inactivity decay
   subtracts points lazily without imposing an upper cap.
-- Meaningful interactions across subsystems should award a very small amount of
-  wisdom, including item use, crafting, games, dungeon play, dungeon growth,
-  and other intentional participation.
+- This bot can receive reputation from people. Its wisdom does not decay or
+  increase from messages or interaction rewards; other bot targets are rejected.
+- Meaningful interactions across subsystems can award a very small amount of
+  wisdom, including crafting, games, dungeon play, dungeon growth, and other
+  intentional participation. Item use itself does not award wisdom; only
+  explicit wisdom-granting effects do.
 - Wisdom rewards should be granted through a centralized reward service and
   event vocabulary rather than being calculated independently by each command.
 - Every reward source needs anti-abuse rules, cooldowns, diminishing returns,
@@ -86,6 +89,55 @@ It is intentionally separate from the feature backlog in `readme.md`.
   from item data.
 - Unique item instances are still appropriate for items that contain their own
   state, such as projection stones.
+
+## Phase 2 item decisions
+
+- Users identify items and recipes by exact, case-sensitive display name and
+  do not need item or member IDs. Recipient lookup accepts mentions or
+  case-insensitive username/display-name substrings, prioritizing exact then
+  shortest matches and choosing randomly among ties. Administrators may use
+  stable item and user IDs.
+- Inventories and item transactions are guild/member scoped. There is no
+  per-stack or per-member inventory capacity limit; quantities are positive
+  integers and omitted quantities mean one.
+- Unique item instances have a required name that is unique across the guild.
+  Users select instances by name; internal IDs remain an implementation detail
+  except in administrator operations.
+- Administrative spawn and destroy require the Discord `Administrator`
+  permission. User transfers reject self-targets and bot recipients.
+- Item definitions carry stable IDs, categories, integer reference values,
+  explicit consumption behavior, per-item cooldown configuration, and a
+  bounded trigger/action configuration. The initial trigger vocabulary includes
+  `on_use`, `on_turn`, `on_enemy_attack`, `before_status`, `on_combat_start`,
+  and `on_explore`; Phase 2 executes only supported `on_use` handlers.
+- Phase 2 actions are limited to fixed messages, bounded random-message pools,
+  wisdom rewards, and explicit unsupported effects. Item data cannot execute
+  code or imports. Later dungeon effects can add allowlisted handlers without
+  implementing combat or passive effects in Phase 2.
+- Initial item behavior is intentionally small: the Orb returns one short
+  random vision, the Fortune Draught returns one short random fortune, and the
+  Security Scroll displays the fixed passkey response `4`. These do not claim
+  that Phase 3 orb visions, fortune spells, or security mechanics are complete.
+  The Basic Spell Tome is present but unusable until Phase 3 implements spell
+  unlocks; rejected use does not consume it.
+- Starter recipes use stackable Clear Water and Moonpetal. The immediate
+  Fortune Draught recipe consumes one of each; the 60-second Wisdom Draught
+  recipe consumes one Clear Water and two Moonpetals. Values are reference
+  integers (ingredients `1`, consumables `5`, special items `10`) and are not
+  Gold balances or sale values in this phase.
+- Successful crafts request typed wisdom rewards in Phase 2; item use does not
+  grant a separate automatic reward. State, cooldowns, unique event IDs, item
+  history, and wisdom ledger changes commit together. A Wisdom Draught's
+  explicit wisdom effect is not subject to reward cooldowns, though it can be
+  subject to an item-specific use cooldown.
+- Item state is committed before the Discord response. If sending the response
+  fails, do not restore consumed items or automatically retry external effects.
+- Timed crafting is in Phase 2. Remaining duration pauses while the bot is
+  offline, including restarts; ingredients are consumed at job start and output
+  is awarded once when completion commits.
+- Each member has one timed craft slot per guild. A batch occupies one slot;
+  immediate recipes do not occupy a slot. Future upgrades or equipment may
+  increase capacity, but their mechanics are not implemented yet.
 
 ## Timers and downtime
 
@@ -159,6 +211,5 @@ It is intentionally separate from the feature backlog in `readme.md`.
 
 ## Pending decisions
 
-- The exact data-driven action vocabulary for item effects.
 - The exact Discord commands and pagination behavior for moderator content
   listings and public content listings.

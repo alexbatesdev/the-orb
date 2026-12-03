@@ -16,6 +16,8 @@ from wisest_wizard.phrases import match_phrase
 from wisest_wizard.services.audit import AuditService
 from wisest_wizard.services.cooldowns import PersistentCooldowns
 from wisest_wizard.services.scheduler import ScheduledEffects
+from wisest_wizard.services.crafting import CraftingService
+from wisest_wizard.services.items import ItemService
 from wisest_wizard.services.wisdom import WisdomRewardService, WisdomService
 
 logger = logging.getLogger(__name__)
@@ -46,8 +48,17 @@ class WizardBot(commands.Bot):
         self.cooldowns = PersistentCooldowns(database)
         self.audit = AuditService(database, settings.audit_retention_days)
         self.scheduled_effects = ScheduledEffects(database)
-        self.wisdom = WisdomService(database, settings.wisdom, self.cooldowns)
+        self.wisdom = WisdomService(
+            database, settings.wisdom, self.cooldowns,
+            bot_user_id=lambda: self.user.id if self.user is not None else None,
+        )
         self.wisdom_rewards = WisdomRewardService(self.wisdom)
+        self.items = ItemService(
+            database, self.cooldowns, self.audit, self.wisdom_rewards
+        )
+        self.crafting = CraftingService(
+            database, self.scheduled_effects, self.wisdom_rewards
+        )
         self._audit_cleanup_task: asyncio.Task[None] | None = None
 
     def add_command(self, command: commands.Command, /) -> None:
@@ -99,9 +110,7 @@ class WizardBot(commands.Bot):
             )
         await self.load_extension("wisest_wizard.cogs.core")
         await self.load_extension("wisest_wizard.cogs.wisdom")
-        recovered = await self.scheduled_effects.recover_in_flight()
-        if recovered:
-            logger.warning("Recovered %s interrupted scheduled effects.", recovered)
+        await self.load_extension("wisest_wizard.cogs.items")
         await self.scheduled_effects.start()
 
     async def on_ready(self) -> None:

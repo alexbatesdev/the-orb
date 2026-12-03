@@ -53,9 +53,10 @@ beyond basic health/diagnostic commands.
 - Add the wisdom display command.
 - Add `+rep` and `-rep`.
 - Add abuse protections and an auditable reputation ledger.
-- Ignore bots and direct messages.
+- Ignore bot messages and direct messages; allow people to give this bot
+  reputation without decay, while rejecting other bot targets.
 - Add a centralized wisdom reward service that other subsystems can call.
-- Define reward events and source metadata for item use, crafting, games,
+- Define reward events and source metadata for explicit item effects, crafting, games,
   dungeons, ownership, and other meaningful interactions.
 - Add source-specific cooldowns, diminishing returns, or activity limits.
 - Record every non-message wisdom reward with its source and context.
@@ -77,6 +78,11 @@ use it.
 - Define global item definitions.
 - Support stackable inventory quantities by default.
 - Support unique item instances when an item stores state.
+- Scope inventories and item transactions by guild and member; use exact,
+  case-sensitive item names, with stable IDs available to administrators.
+  Resolve member names case-insensitively by closest substring match.
+- Leave stack sizes and total inventory capacity uncapped; require positive
+  whole-number quantities.
 - Add inventory display.
 - Add item giving.
 - Add item tossing.
@@ -84,13 +90,18 @@ use it.
 - Add atomic inventory transfers.
 - Add item cooldowns and consumption rules.
 - Add basic admin spawn and destroy commands.
+- Require the Discord `Administrator` permission for administrative spawning
+  and destroying.
 - Add item transaction logging.
-- Define an extensible item-effect trigger model without implementing
+- Define bounded item triggers and allowlisted actions without implementing
   dungeon-specific combat behavior yet.
 - Define craftable item recipes.
 - Consume crafting ingredients atomically.
 - Produce stackable or unique crafted items.
-- Support optional crafting duration.
+- Support immediate and timed crafting; pause remaining timer duration while
+  the bot is offline, and make completion idempotent.
+- Limit members to one active timed craft per guild, with an extension point
+  for future equipment or upgrades to increase capacity.
 - Add crafted item values.
 - Start with a small recipe set, including potion-like items.
 - Support dungeon tiles, traps, monsters, treasures, and equipment as item
@@ -108,7 +119,10 @@ The first items should be simple and useful for testing:
 
 Item behavior should use safe, data-driven actions where possible, with
 controlled handlers for complex effects. Arbitrary Python code must not execute
-from item data.
+from item data. Phase 2 grants wisdom for explicit item effects and successful
+crafting through the shared reward service. The initial Orb, Fortune Draught,
+and Security Scroll have limited fixed-message behavior; the Basic Spell Tome
+remains unusable until Phase 3 implements spell unlocks.
 
 ## Phase 3: Purgatory and item-powered fun
 
@@ -195,8 +209,8 @@ packs exist, but before the larger dungeon economy.
 - Add enable/disable state for item definitions.
 - Add configurable item-effect actions.
 - Add moderator/admin audit history.
-- Add small wisdom rewards for meaningful item and crafting interactions,
-  subject to source-specific limits.
+- Retain small wisdom rewards for crafting, subject to source-specific limits;
+  item use grants wisdom only through explicit item effects.
 
 Trades should exchange assets immediately. They do not need escrow or pending
 inventory reservations.

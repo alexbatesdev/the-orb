@@ -1,43 +1,12 @@
 from __future__ import annotations
 
-import re
-
 import discord
 from discord.ext import commands
 
 from wisest_wizard.duration import format_duration
 from wisest_wizard.i18n import translate
+from wisest_wizard.members import MemberLookupError, find_member, target_mentions
 from wisest_wizard.services.wisdom import WisdomService
-
-
-async def find_member(guild: discord.Guild, query: str) -> discord.Member:
-    if not guild.chunked:
-        await guild.chunk(cache=True)
-
-    match = re.fullmatch(r"<@!?(\d+)>|(\d+)", query)
-    if match:
-        member = guild.get_member(int(match.group(1) or match.group(2)))
-        if member is None:
-            raise commands.BadArgument(translate("wisdom.member.id_not_found"))
-        return member
-
-    needle = query.casefold()
-    members = guild.members
-    exact = [
-        member
-        for member in members
-        if needle in {member.name.casefold(), member.display_name.casefold()}
-    ]
-    matches = exact or [
-        member
-        for member in members
-        if needle in member.name.casefold() or needle in member.display_name.casefold()
-    ]
-    if not matches:
-        raise commands.BadArgument(translate("wisdom.member.name_not_found"))
-    if len(matches) > 1:
-        raise commands.BadArgument(translate("wisdom.member.ambiguous"))
-    return matches[0]
 
 
 class WisdomCog(commands.Cog, name=translate("help.category.wisdom")):
@@ -71,9 +40,29 @@ class WisdomCog(commands.Cog, name=translate("help.category.wisdom")):
     def cog_unload(self) -> None:
         self.check_command.remove_command(self.check_wisdom_command.name)
 
-    async def check_wisdom(self, ctx: commands.Context) -> None:
+    async def check_wisdom(self, ctx: commands.Context, *, target: str = "") -> None:
         if ctx.guild is None:
             await ctx.send(translate("wisdom.check.server_only"))
+            return
+        if target:
+            try:
+                member = await find_member(ctx.guild, target, allow_id=True)
+            except MemberLookupError as error:
+                if error.reason == "id_not_found":
+                    await ctx.send(translate("wisdom.member.id_not_found"))
+                elif error.reason == "name_not_found":
+                    await ctx.send(translate("wisdom.member.name_not_found"))
+                else:
+                    raise
+                return
+            if not self.wisdom.is_bot_account(member.id):
+                await ctx.send(translate("wisdom.check.bot_only"))
+                return
+            value = await self.wisdom.get_value(ctx.guild.id, member.id)
+            await ctx.send(
+                translate("wisdom.check.bot_value", name=member.display_name, value=value),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
             return
         value = await self.wisdom.get_value(ctx.guild.id, ctx.author.id)
         await ctx.send(translate("wisdom.check.value", value=value))
@@ -89,11 +78,17 @@ class WisdomCog(commands.Cog, name=translate("help.category.wisdom")):
             await ctx.send(translate("wisdom.rep.target_required"))
             return
         try:
-            target = await find_member(ctx.guild, target_query)
-        except commands.BadArgument as error:
-            await ctx.send(str(error))
+            target = await find_member(ctx.guild, target_query, allow_id=True)
+        except MemberLookupError as error:
+            if error.reason == "id_not_found":
+                message = translate("wisdom.member.id_not_found")
+            elif error.reason == "name_not_found":
+                message = translate("wisdom.member.name_not_found")
+            else:
+                raise
+            await ctx.send(message)
             return
-        if target.bot:
+        if target.bot and not self.wisdom.is_bot_account(target.id):
             await ctx.send(translate("wisdom.rep.bot"))
             return
         if target.id == ctx.author.id:
@@ -113,12 +108,12 @@ class WisdomCog(commands.Cog, name=translate("help.category.wisdom")):
             )
             return
         if direction > 0:
-            response = translate("wisdom.rep.gained", name=target.display_name, amount=result.amount)
+            response = translate("wisdom.rep.gained", name=target.mention, amount=result.amount)
         elif result.amount == 0:
-            response = translate("wisdom.rep.empty", name=target.display_name)
+            response = translate("wisdom.rep.empty", name=target.mention)
         else:
-            response = translate("wisdom.rep.lost", name=target.display_name, amount=result.amount)
-        await ctx.send(response, allowed_mentions=discord.AllowedMentions.none())
+            response = translate("wisdom.rep.lost", name=target.mention, amount=result.amount)
+        await ctx.send(response, allowed_mentions=target_mentions(target))
 
     @commands.command(name="+rep", help=translate("help.positive_rep"))
     async def positive_reputation(
