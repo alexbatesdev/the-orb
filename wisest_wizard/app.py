@@ -18,6 +18,7 @@ from wisest_wizard.services.cooldowns import PersistentCooldowns
 from wisest_wizard.services.scheduler import ScheduledEffects
 from wisest_wizard.services.crafting import CraftingService
 from wisest_wizard.services.items import ItemService
+from wisest_wizard.services.roles import RoleService
 from wisest_wizard.services.wisdom import WisdomRewardService, WisdomService
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class WizardBot(commands.Bot):
         self.database = database
         self.cooldowns = PersistentCooldowns(database)
         self.audit = AuditService(database, settings.audit_retention_days)
+        self.roles = RoleService(database, self.audit)
         self.scheduled_effects = ScheduledEffects(database)
         self.wisdom = WisdomService(
             database, settings.wisdom, self.cooldowns,
@@ -128,6 +130,7 @@ class WizardBot(commands.Bot):
         await self.load_extension("wisest_wizard.cogs.core")
         await self.load_extension("wisest_wizard.cogs.wisdom")
         await self.load_extension("wisest_wizard.cogs.items")
+        await self.load_extension("wisest_wizard.cogs.roles")
         await self.scheduled_effects.start()
 
     async def on_ready(self) -> None:

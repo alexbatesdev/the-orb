@@ -117,6 +117,16 @@ class Database:
                     if row is not None:
                         continue
 
+                    # Early 0005 installations predate this column; newer ones have it.
+                    if migration_path.name == "0006_repair_roles.sql":
+                        columns = await (
+                            await transaction.execute("PRAGMA table_info(role_settings)")
+                        ).fetchall()
+                        if not any(column["name"] == "initialized_at" for column in columns):
+                            await transaction.execute(
+                                "ALTER TABLE role_settings ADD COLUMN initialized_at TEXT"
+                            )
+
                     script = migration_path.read_text(encoding="utf-8")
                     for statement in _split_sql_statements(script):
                         await transaction.execute(statement)

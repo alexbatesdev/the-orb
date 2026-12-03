@@ -15,6 +15,7 @@ from wisest_wizard.database import Database, DatabaseError
 from wisest_wizard.duration import format_duration
 from wisest_wizard.i18n import translate
 from wisest_wizard.services.items import InventoryEntry, ItemCategory
+from wisest_wizard.services.roles import RoleResult
 
 _DEFAULT_GUILD = object()
 
@@ -764,6 +765,44 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         await self.invoke("i cast +rep")
         self.assertEqual(self.send.await_args.args[0], translate("errors.missing_argument", name="target"))
         self.assertEqual(await self.bot.wisdom.get_value(10, 2), 0)
+
+    async def test_role_commands_use_parser_and_enforce_admin_permission(self) -> None:
+        await self.invoke("i cast clear default role")
+        self.send.assert_awaited_with(translate("errors.user_permissions"))
+        self.author.guild_permissions.administrator = True
+        await self.bot.roles.set_default(10, 123, self.author.id)
+        await self.invoke("i cast clear default role")
+        self.send.assert_awaited_with(translate("roles.default_cleared"))
+        self.assertIsNone(await self.bot.roles.default_role(10))
+        await self.bot.roles.set_restorable(10, 123, True, self.author.id)
+        await self.invoke("i cast disallow role restoration 123")
+        self.assertEqual(await self.bot.roles.restorable_roles(10), set())
+        self.assertEqual(self.send.await_args.args[0],
+                         translate("roles.restore_disallowed", role="123"))
+        self.assertEqual(self.send.await_args.kwargs["allowed_mentions"].to_dict(),
+                         discord.AllowedMentions.none().to_dict())
+
+    async def test_role_configuration_and_sync_with_real_parser(self) -> None:
+        self.author.guild_permissions.administrator = True
+        self.guild.me.guild_permissions.manage_roles = True
+        role = SimpleNamespace(
+            id=123, name="Wizard", guild=self.guild, managed=False,
+            is_default=lambda: False, is_assignable=lambda: True,
+        )
+        with patch.object(commands.RoleConverter, "convert", new_callable=AsyncMock, return_value=role):
+            await self.invoke("i cast set default role Wizard")
+            await self.invoke("i cast allow role restoration Wizard")
+            await self.invoke("i cast set special role robe Wizard")
+        self.assertEqual(await self.bot.roles.default_role(10), 123)
+        self.assertEqual(await self.bot.roles.restorable_roles(10), {123})
+        self.assertEqual((await self.bot.roles.special_roles(10))["robe"], {123})
+        with patch.object(self.bot.roles, "apply_default", new_callable=AsyncMock) as apply:
+            apply.side_effect = lambda member: RoleResult() if member.bot else RoleResult(added=(123,))
+            await self.invoke("i cast sync default role")
+        self.send.assert_awaited_with(translate("roles.sync_result", added=3, failed=0))
+        await self.invoke("i cast check role settings")
+        self.assertIn(translate("roles.settings_default", default="<@&123>"),
+                      self.send.await_args.args[0])
 
     async def test_help_uses_catalog_for_descriptions_and_generated_text(self) -> None:
         await self.invoke("i cast help")

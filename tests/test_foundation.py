@@ -16,6 +16,7 @@ from wisest_wizard.services.events import (
     InteractionSource,
 )
 from wisest_wizard.services.scheduler import ScheduledEffects
+from wisest_wizard.services.roles import RoleService
 
 
 class FoundationTests(unittest.IsolatedAsyncioTestCase):
@@ -43,8 +44,70 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
                 "0002_wisdom.sql",
                 "0003_items.sql",
                 "0004_wisdom_draught_description.sql",
+                "0005_roles.sql",
+                "0006_repair_roles.sql",
             ],
         )
+
+    async def test_role_repair_upgrades_early_applied_migration(self) -> None:
+        migrations_dir = Path(self.temp_dir.name) / "old-migrations"
+        migrations_dir.mkdir()
+        for path in self.database.migrations_dir.glob("000[1-4]*.sql"):
+            shutil.copy2(path, migrations_dir / path.name)
+        old_roles = (
+            self.database.migrations_dir / "0005_roles.sql"
+        ).read_text(encoding="utf-8")
+        old_roles = old_roles.replace(
+            "    default_role_id TEXT,\n    initialized_at TEXT\n",
+            "    default_role_id TEXT\n",
+        )
+        start = old_roles.index("CREATE TABLE special_roles (")
+        end = old_roles.index("CREATE TABLE member_role_snapshots (", start)
+        old_roles = old_roles[:start] + old_roles[end:]
+        (migrations_dir / "0005_roles.sql").write_text(old_roles, encoding="utf-8")
+
+        old_database = Database(Path(self.temp_dir.name) / "old.sqlite3", migrations_dir)
+        await old_database.open()
+        try:
+            await old_database.migrate()
+            async with old_database.transaction() as connection:
+                await connection.execute(
+                    "INSERT INTO role_settings (guild_id, default_role_id) VALUES ('10', '20')"
+                )
+                await connection.execute(
+                    "INSERT INTO restorable_roles (guild_id, role_id) VALUES ('10', '30')"
+                )
+            old_database.migrations_dir = self.database.migrations_dir
+            await old_database.migrate()
+            await old_database.migrate()
+            roles = RoleService(old_database, AuditService(old_database))
+            self.assertEqual(await roles.default_role(10), 20)
+            self.assertEqual(await roles.restorable_roles(10), {30})
+            self.assertIsNone(await roles.initialized_at(10))
+            self.assertEqual(await roles.special_roles(10), {
+                "banished": set(), "statue": set(), "robe": set(),
+            })
+            await roles.set_special(10, "robe", 40, 1)
+            self.assertEqual((await roles.special_roles(10))["robe"], {40})
+        finally:
+            await old_database.close()
+
+    async def test_role_repair_preserves_existing_new_schema_data(self) -> None:
+        async with self.database.transaction() as connection:
+            await connection.execute(
+                "INSERT INTO role_settings VALUES ('10', '20', '2025-01-01T00:00:00+00:00')"
+            )
+            await connection.execute(
+                "INSERT INTO special_roles VALUES ('10', 'robe', '30')"
+            )
+            await connection.execute(
+                "DELETE FROM schema_migrations WHERE version = '0006_repair_roles.sql'"
+            )
+        await self.database.migrate()
+        roles = RoleService(self.database, AuditService(self.database))
+        self.assertEqual(await roles.default_role(10), 20)
+        self.assertEqual((await roles.initialized_at(10)).isoformat(), "2025-01-01T00:00:00+00:00")
+        self.assertEqual((await roles.special_roles(10))["robe"], {30})
 
     async def test_migrations_fail_if_an_applied_file_is_missing(self) -> None:
         migrations_dir = Path(self.temp_dir.name) / "incomplete-migrations"

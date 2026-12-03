@@ -68,6 +68,14 @@ The detailed technical design lives in
 Wisdom is a cross-system foundation. Later phases should integrate with the
 reward service rather than creating their own unrelated reward calculations.
 
+## Role management foundation (side quest)
+
+The shared role service provides per-server default roles for human joins,
+explicit bulk synchronization, opt-in restoration of saved member roles, and
+configurable banished, statue, and robe role IDs. See the README for commands,
+permissions, recovery behavior, and offline limitations. The configured
+gameplay roles do not themselves implement the Phase 3 mechanics below.
+
 ## Phase 2: Item and inventory core
 
 **Goal:** Build the item system early so later spells, rewards, and gameplay can
@@ -140,6 +148,10 @@ around the item system.
 - Add pocket dimensions as temporary threads.
 - Add the giant gold statue and its role effect.
 - Add colored robes and role-color handling.
+
+Use the shared role service and configured role IDs for these mechanics.
+Banishment must maintain persistent state independently of ordinary opt-in
+role restoration so leaving and returning cannot bypass a banishment.
 
 ### Item-powered spells
 

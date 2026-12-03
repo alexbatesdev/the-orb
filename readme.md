@@ -38,6 +38,51 @@ The bot needs the Message Content and Server Members privileged intents enabled
 in the Discord Developer Portal. Server Members lets the bot resolve partial
 usernames against the full current member list.
 
+## Server roles
+
+Role management is configured per server and all of its commands require the
+Discord `Administrator` permission. The bot needs `Manage Roles`, and its
+highest role must be above each role it manages. Roles controlled by Discord
+integrations and `@everyone` cannot be assigned by this system.
+
+- `i cast set default role @Role` sets the role assigned to human members when
+  they join. Bots are excluded. This does not change existing members.
+- `i cast sync default role` assigns the configured role to existing humans.
+  The result reports the number assigned and failed; failures are logged.
+- `i cast clear default role` stops automatic assignment without removing roles
+  from members.
+- `i cast allow role restoration @Role` opts a role into restoration.
+  `i cast disallow role restoration @Role` disables it; a numeric role ID also
+  works for a deleted role. Only explicitly allowed roles are restored.
+- `i cast check role settings` lists the configured roles.
+- `i cast check saved roles USER_ID` inspects a member's saved snapshot, and
+  `i cast clear saved roles USER_ID` deletes it. Use a numeric Discord user ID,
+  including for someone who has left. Present members may acquire a new snapshot
+  on their next role change or reconciliation.
+- `i cast retry role restoration USER_ID` retries a current human member's
+  pending restoration. Failed or unavailable roles remain pending and are logged;
+  fix the bot's permissions or hierarchy, or disallow the role, then retry.
+- `i cast set special role banished @Role` and `i cast set special role statue
+  @Role` configure the future gameplay roles. `i cast set special role robe
+  @Role` adds a robe role; multiple robes can be configured. Use `i cast clear
+  special role banished`, `i cast clear special role statue`, or `i cast clear
+  special role robe ROLE_ID` to remove settings. These settings do not activate
+  banishment, statue effects, or robes; those remain Phase 3 work. Future
+  banishment must maintain its own state so leaving cannot bypass it.
+
+The bot saves members' role IDs as roles change and when members leave. On
+rejoining, it adds the default and currently opted-in saved roles without
+removing roles assigned by Discord or other integrations. Discord role changes
+and database writes are not atomic; failed assignments remain retryable and
+successful assignments are recorded in the audit log. Reconciliation on
+startup detects known members who left and rejoined while the bot was offline,
+and applies the default to newly observed members who joined after the initial
+server scan. The first scan records existing members without silently syncing
+the default role. The bot cannot observe a person who both joins and leaves
+while it is offline, or reconstruct role changes made before an offline
+departure. Review restorable roles carefully: their current permissions and
+channel overrides apply on restoration, even if they have changed since opt-in.
+
 ## Wisdom
 
 Human messages in servers, including bot commands, are scored with the
