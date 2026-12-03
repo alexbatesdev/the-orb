@@ -82,6 +82,9 @@ format placeholders, including numeric formats such as `{value:.3f}`.
 Missing keys or placeholders raise errors rather than silently displaying a
 fallback. Restart the bot after editing the catalog. English is currently the
 only catalog; language selection and other translations are not implemented.
+Tests for Discord responses should build expected text with translation keys;
+test the formatter separately with synthetic templates rather than asserting
+the current catalog wording.
 
 ## Foundation structure
 
@@ -121,8 +124,10 @@ Commands can declare multiword names and aliases directly with
 The router matches whole words case-insensitively, accepts whitespace between
 words, and selects the longest registered phrase before handing any remaining
 arguments to Discord.py. Declare phrases using single spaces between words;
-duplicate command names or aliases fail registration. Standard command checks,
-cooldowns, and help apply.
+duplicate command names or aliases fail registration. Registering a top-level
+phrase also rejects conflicts with already registered group subcommands, and
+adding a group rejects conflicts with existing top-level phrases. Standard
+command checks, cooldowns, and help apply.
 
 ## Items and crafting
 

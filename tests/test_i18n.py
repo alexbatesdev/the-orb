@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from discord.ext import commands
 
@@ -16,12 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class TranslationTests(unittest.TestCase):
     def test_formatting_preserves_values_and_numeric_precision(self) -> None:
-        self.assertEqual(translate("core.hello", name="{Wizard}"), "Hello, {Wizard}! ✨")
-        self.assertEqual(translate("wisdom.check.value", value=12.3456), "Your wisdom is 12.346.")
-        self.assertEqual(
-            translate("wisdom.rep.cooldown", duration="3 seconds"),
-            "You can + or - rep again in 3 seconds.",
-        )
+        catalog = {"test.template": "{name}|{value:.3f}|{duration}"}
+        with patch("wisest_wizard.i18n._catalog", catalog):
+            self.assertEqual(
+                translate("test.template", name="{Wizard}", value=12.3456, duration="3 seconds"),
+                "{Wizard}|12.346|3 seconds",
+            )
 
     def test_missing_keys_and_placeholders_raise(self) -> None:
         with self.assertRaises(KeyError):
@@ -53,5 +53,5 @@ class TranslatedErrorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("wisest_wizard.errors", level="ERROR"):
             await handle_command_error(ctx, commands.CommandError("internal detail"))
         ctx.send.assert_awaited_once_with(
-            "The command failed unexpectedly. The error has been logged."
+            translate("errors.unexpected")
         )

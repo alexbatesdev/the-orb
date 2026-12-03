@@ -12,6 +12,8 @@ from wisest_wizard.app import WizardBot
 from wisest_wizard.cogs.items import _inventory_pages
 from wisest_wizard.config import Settings
 from wisest_wizard.database import Database, DatabaseError
+from wisest_wizard.duration import format_duration
+from wisest_wizard.i18n import translate
 from wisest_wizard.services.items import InventoryEntry, ItemCategory
 
 _DEFAULT_GUILD = object()
@@ -80,13 +82,13 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_check_wisdom_and_existing_commands_use_real_parser(self) -> None:
         await self.invoke("i cast check wisdom")
-        self.send.assert_awaited_with("Your wisdom is 0.000.")
+        self.send.assert_awaited_with(translate("wisdom.check.value", value=0))
         await self.invoke("I CAST CHECK WISDOM")
-        self.send.assert_awaited_with("Your wisdom is 0.000.")
+        self.send.assert_awaited_with(translate("wisdom.check.value", value=0))
         await self.invoke("i cast hello")
-        self.send.assert_awaited_with("Hello, Giver!")
+        self.send.assert_awaited_with(translate("core.hello", name="Giver"))
         await self.invoke("cast check wisdom")
-        self.send.assert_awaited_with("Your wisdom is 0.000.")
+        self.send.assert_awaited_with(translate("wisdom.check.value", value=0))
 
     async def test_wisdom_aliases_use_same_value_and_support_both_prefixes(self) -> None:
         with patch.object(self.bot.wisdom, "get_value", new_callable=AsyncMock) as get_value:
@@ -100,7 +102,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(content=content):
                     self.send.reset_mock()
                     await self.invoke(content)
-                    self.send.assert_awaited_once_with("Your wisdom is 12.346.")
+                    self.send.assert_awaited_once_with(translate("wisdom.check.value", value=12.3456))
                     get_value.assert_awaited_with(10, 1)
 
     async def test_wisdom_aliases_reject_dms(self) -> None:
@@ -108,7 +110,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(content=content):
                 self.send.reset_mock()
                 await self.invoke(content, guild=None)
-                self.send.assert_awaited_once_with("Wisdom is only tracked from within a guild.")
+                self.send.assert_awaited_once_with(translate("wisdom.check.server_only"))
 
     async def test_wisdom_aliases_are_in_command_help(self) -> None:
         for content in ("i cast help check wisdom", "i cast help check wis"):
@@ -120,7 +122,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
     async def test_check_help_lists_checks_from_modules(self) -> None:
         await self.invoke("i cast help check")
         page = self.channel.send.await_args.args[0]
-        self.assertIn("Commands:", page)
+        self.assertIn(translate("help.commands_heading"), page)
         self.assertIn("`wisdom`", page)
         self.assertIn("`inventory`", page)
         self.assertIn("`crafting`", page)
@@ -135,12 +137,12 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             discord.AllowedMentions.none().to_dict(),
         )
         embed = self.send.await_args.kwargs["embed"]
-        self.assertEqual(embed.author.name, "The Wizard's Inventory")
+        self.assertEqual(embed.author.name, translate("items.inventory.title", name="The Wizard"))
         self.assertEqual(embed.author.icon_url, "https://example.com/avatar.png")
         self.assertEqual(embed.colour, discord.Colour.default())
-        self.assertEqual(embed.fields[0].name, "Items")
-        self.assertEqual(embed.fields[0].value, "Your inventory is empty.")
-        self.assertEqual(embed.footer.text, "Page 1 of 1")
+        self.assertEqual(embed.fields[0].name, translate("items.inventory.heading"))
+        self.assertEqual(embed.fields[0].value, translate("items.inventory.empty"))
+        self.assertEqual(embed.footer.text, translate("items.inventory.page", page=1, total=1))
         self.assertIsNotNone(embed.timestamp)
 
     async def test_inventory_embed_preserves_emoji_and_paginates(self) -> None:
@@ -156,14 +158,18 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke("i cast check inventory")
         embeds = [call.kwargs["embed"] for call in self.send.await_args_list]
         self.assertGreater(len(embeds), 1)
-        self.assertIn("- 🔮 Orb x2\n- ✨ My Staff", embeds[0].fields[0].value)
+        self.assertIn("\n".join((
+            translate("items.inventory.stack_entry", name="🔮 Orb", quantity=2),
+            translate("items.inventory.instance_entry", name="✨ My Staff"),
+        )), embeds[0].fields[0].value)
         for index, embed in enumerate(embeds, start=1):
             self.assertEqual(embed.colour, discord.Colour(0x123456))
-            self.assertEqual(embed.footer.text, f"Page {index} of {len(embeds)}")
+            self.assertEqual(embed.footer.text, translate("items.inventory.page", page=index, total=len(embeds)))
             self.assertLessEqual(len(embed.fields[0].value), 1024)
         self.assertEqual("\n".join(embed.fields[0].value for embed in embeds), "\n".join(
-            ["- 🔮 Orb x2", "- ✨ My Staff"]
-            + [f"- Item {index:03d} " + "a" * 50 + " x1" for index in range(40)]
+            [translate("items.inventory.stack_entry", name="🔮 Orb", quantity=2),
+             translate("items.inventory.instance_entry", name="✨ My Staff")]
+            + [translate("items.inventory.stack_entry", name=f"Item {index:03d} " + "a" * 50, quantity=1) for index in range(40)]
         ))
 
     def test_inventory_pages_preserve_names_longer_than_a_field(self) -> None:
@@ -171,24 +177,30 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         entry = InventoryEntry("long", name, "", ItemCategory.OTHER, 3)
         pages = _inventory_pages([entry])
         self.assertTrue(all(0 < len(page.encode("utf-16-le")) // 2 <= 1024 for page in pages))
-        self.assertEqual("".join(pages), "- " + name + " x3")
+        self.assertEqual("".join(pages), translate("items.inventory.stack_entry", name=name, quantity=3))
 
     async def test_crafting_status_and_one_active_craft_limit(self) -> None:
         await self.invoke("i cast check crafting")
-        self.send.assert_awaited_with("You have no crafts in progress")
+        self.send.assert_awaited_with(translate("items.crafting.jobs_empty"))
         await self.bot.items.spawn(10, 999, 1, "Clear Water", 2)
         await self.bot.items.spawn(10, 999, 1, "Moonpetal", 4)
         await self.invoke("i cast craft Wisdom Draught")
-        await self.invoke("i cast check crafting")
-        self.assertIn("Wisdom Draught x1: in progress", self.send.await_args.args[0])
+        job = (await self.bot.crafting.list_jobs(10, 1))[0]
+        with patch("wisest_wizard.cogs.items.time.time", return_value=job.completes_at - 30):
+            await self.invoke("i cast check crafting")
+        self.assertEqual(self.send.await_args.args[0], translate(
+            "items.crafting.job_entry_pending",
+            recipe="Wisdom Draught", quantity=1,
+            status=translate("items.crafting.status.pending"), duration=format_duration(30),
+        ))
         await self.invoke("i cast craft Wisdom Draught")
         self.send.assert_awaited_with(
-            "You have reached your crafting limit. Wait for a craft to finish before starting another."
+            translate("items.errors.crafting_capacity")
         )
         job = (await self.bot.crafting.list_jobs(10, 1))[0]
         await self.bot.crafting.complete_job(job.job_id, now=job.completes_at)
         await self.invoke("i cast check crafting")
-        self.send.assert_awaited_with("You have no crafts in progress")
+        self.send.assert_awaited_with(translate("items.crafting.jobs_empty"))
 
     async def test_crafting_shows_all_missing_ingredient_quantities(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Clear Water", 4)
@@ -196,7 +208,11 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         await self.invoke("i cast craft Fortune Draught 999")
         self.assertEqual(
             self.send.await_args.args[0],
-            "You need more ingredients:\n- Clear Water: 995 more\n- Moonpetal: 993 more",
+            "\n".join((
+                translate("items.crafting.missing_ingredients"),
+                translate("items.crafting.missing_ingredient_entry", name="Clear Water", quantity=995),
+                translate("items.crafting.missing_ingredient_entry", name="Moonpetal", quantity=993),
+            )),
         )
         inventory = await self.bot.items.list_inventory(10, 1)
         self.assertEqual(
@@ -214,31 +230,35 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.invoke("i cast check crafting")
         messages = [call.args[0] for call in self.send.await_args_list]
-        self.assertIn("You have no crafts in progress", messages)
-        self.assertTrue(any("failed; contact an administrator" in message for message in messages))
+        self.assertIn(translate("items.crafting.jobs_empty"), messages)
+        self.assertIn(translate(
+            "items.crafting.job_entry_finished", recipe="Wisdom Draught", quantity=1,
+            status=translate("items.crafting.status.failed"),
+        ), messages)
 
     async def test_item_commands_use_real_parser_and_exact_case_sensitive_names(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 2)
         await self.invoke("i cast check inventory")
         embed = self.send.await_args.kwargs["embed"]
-        self.assertEqual(embed.fields[0].value, "- Orb x2")
+        self.assertEqual(embed.fields[0].value, translate("items.inventory.stack_entry", name="Orb", quantity=2))
 
         self.send.reset_mock()
         await self.invoke("i cast use orb")
         self.assertEqual(
             self.send.await_args.args[0],
-            "No item matches that exact name.",
+            translate("items.errors.item_not_found"),
         )
         inventory = await self.bot.items.list_inventory(10, 1)
         self.assertEqual([(entry.name, entry.quantity) for entry in inventory], [("Orb", 2)])
 
         self.send.reset_mock()
-        await self.invoke("i cast use Orb")
-        self.assertTrue(self.send.await_args.args[0].startswith("Used Orb."))
+        with patch("wisest_wizard.services.items._effect_message", return_value="effect"):
+            await self.invoke("i cast use Orb")
+        self.assertEqual(self.send.await_args.args[0], translate("items.use.success", item="Orb", message="effect"))
 
         self.send.reset_mock()
         await self.invoke("i cast give Orb to Sasha")
-        self.assertIn("Gave 1 x Orb to <@3>.", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.success", quantity=1, item="Orb", recipient="<@3>"))
 
     def assert_target_mention(self, target_id: int) -> None:
         call = self.send.await_args
@@ -279,9 +299,9 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
     async def test_self_gift_alternates_directions_without_changing_inventory(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 3)
         for command, expected in (
-            ("i cast give Orb to Giver", "You pass 1 Orb from your left hand to your right"),
-            ("i cast give Orb to <@1> 3", "You pass 3 Orbs from your right hand to your left"),
-            ("i cast give Orb to Giver 2", "You pass 2 Orbs from your left hand to your right"),
+            ("i cast give Orb to Giver", translate("items.give.self_left_to_right", quantity=1, item="Orb")),
+            ("i cast give Orb to <@1> 3", translate("items.give.self_right_to_left", quantity=3, item="Orbs")),
+            ("i cast give Orb to Giver 2", translate("items.give.self_left_to_right", quantity=2, item="Orbs")),
         ):
             with self.subTest(command=command):
                 self.send.reset_mock()
@@ -303,33 +323,33 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         self.author = member(6, "Other")
         self.guild.members.append(self.author)
         await self.invoke("i cast give Orb to Other")
-        self.assertEqual(self.send.await_args.args[0], "You pass 1 Orb from your left hand to your right")
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.self_left_to_right", quantity=1, item="Orb"))
         self.guild.id = 11
         await self.invoke("i cast give Orb to Other")
-        self.assertEqual(self.send.await_args.args[0], "You pass 1 Orb from your left hand to your right")
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.self_left_to_right", quantity=1, item="Orb"))
         self.guild.id = 10
         await self.invoke("i cast give Orb to Other")
-        self.assertEqual(self.send.await_args.args[0], "You pass 1 Orb from your right hand to your left")
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.self_right_to_left", quantity=1, item="Orb"))
 
     async def test_give_quantity_transfers_requested_amount(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 5)
         await self.invoke("i cast give Orb to Sasha 3")
-        self.assertEqual(self.send.await_args.args[0], "Gave 3 x Orb to <@3>.")
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.success", quantity=3, item="Orb", recipient="<@3>"))
         self.assert_target_mention(3)
         source = await self.bot.items.list_inventory(10, 1)
         target = await self.bot.items.list_inventory(10, 3)
         self.assertEqual([(entry.name, entry.quantity) for entry in source], [("Orb", 2)])
         self.assertEqual([(entry.name, entry.quantity) for entry in target], [("Orb", 3)])
         await self.invoke("i cast give Orb to Sasha 3")
-        self.assertEqual(self.send.await_args.args[0], "You do not have enough of that item.")
+        self.assertEqual(self.send.await_args.args[0], translate("items.errors.insufficient_quantity"))
         self.assertEqual((await self.bot.items.list_inventory(10, 1))[0].quantity, 2)
         self.assertEqual((await self.bot.items.list_inventory(10, 3))[0].quantity, 3)
 
     async def test_self_gift_rejects_invalid_quantity(self) -> None:
         await self.invoke("i cast give Orb to Giver 0")
-        self.assertNotIn("You pass", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("items.errors.invalid_quantity"))
         await self.invoke("i cast give Orb to Giver")
-        self.assertEqual(self.send.await_args.args[0], "You pass 1 Orb from your left hand to your right")
+        self.assertEqual(self.send.await_args.args[0], translate("items.give.self_left_to_right", quantity=1, item="Orb"))
 
     async def test_plain_quantities_for_toss_and_batch_crafting(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 4)
@@ -381,14 +401,14 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         for command in ("i cast toss Orb 0", "i cast give Orb to Sasha -1", "i cast craft Fortune Draught 0"):
             with self.subTest(command=command):
                 await self.invoke(command)
-                self.assertEqual(self.send.await_args.args[0], "Quantity must be a positive whole number.")
+                self.assertEqual(self.send.await_args.args[0], translate("items.errors.invalid_quantity"))
         self.assertEqual((await self.bot.items.list_inventory(10, 1))[0].quantity, 2)
         self.assertEqual(await self.bot.items.list_inventory(10, 3), [])
 
     async def test_oversized_plain_quantity_is_rejected(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 2)
         await self.invoke("i cast toss Orb 9223372036854775808")
-        self.assertEqual(self.send.await_args.args[0], "That quantity is too large.")
+        self.assertEqual(self.send.await_args.args[0], translate("items.errors.quantity_too_large"))
         self.assertEqual((await self.bot.items.list_inventory(10, 1))[0].quantity, 2)
 
     async def test_failed_targeted_command_does_not_ping_member(self) -> None:
@@ -401,7 +421,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         await self.invoke("i cast use Clear Water")
         self.assertEqual(
             self.send.await_args.args[0],
-            "That item cannot be used; it was not consumed.",
+            translate("items.errors.unsupported"),
         )
         inventory = await self.bot.items.list_inventory(10, 1)
         self.assertEqual([(item.name, item.quantity) for item in inventory], [("Clear Water", 1)])
@@ -409,16 +429,17 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
     async def test_item_use_gives_no_wisdom_bonus(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Orb", 2)
         first_wisdom = await self.bot.wisdom.get_value(10, 1)
-        await self.invoke("i cast use Orb")
-        self.assertNotIn("wisdom", self.send.await_args.args[0].lower())
+        with patch("wisest_wizard.services.items._effect_message", return_value="effect"):
+            await self.invoke("i cast use Orb")
+        self.assertEqual(self.send.await_args.args[0], translate("items.use.success", item="Orb", message="effect"))
         self.assertEqual(await self.bot.wisdom.get_value(10, 1), first_wisdom)
 
         self.send.reset_mock()
-        await self.invoke("i cast use Orb")
+        with patch("wisest_wizard.services.items._effect_message", return_value="effect"):
+            await self.invoke("i cast use Orb")
         self.send.assert_awaited_once()
         response = self.send.await_args.args[0]
-        self.assertTrue(response.startswith("Used Orb. "))
-        self.assertNotIn("wisdom", response.lower())
+        self.assertEqual(response, translate("items.use.success", item="Orb", message="effect"))
         self.assertEqual(await self.bot.items.list_inventory(10, 1), [])
         self.assertEqual(await self.bot.wisdom.get_value(10, 1), first_wisdom)
 
@@ -428,22 +449,24 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         await self.invoke("i cast use Orb")
         for _ in range(2):
             self.send.reset_mock()
-            await self.invoke("i cast use Wisdom Draught")
+            with patch("wisest_wizard.services.items._effect_message", return_value="effect"):
+                await self.invoke("i cast use Wisdom Draught")
             self.send.assert_awaited_once()
             self.assertEqual(
                 self.send.await_args.args[0],
-                "Used Wisdom Draught. The draught grants a measure of wisdom.\n"
-                "You gained 0.020 wisdom.",
+                "\n".join((translate("items.use.success", item="Wisdom Draught", message="effect"),
+                           translate("items.wisdom.granted", amount=0.02))),
             )
         self.assertEqual(await self.bot.items.list_inventory(10, 1), [])
 
     async def test_wisdom_draught_reports_only_its_effect(self) -> None:
         await self.bot.items.spawn(10, 999, 1, "Wisdom Draught")
-        await self.invoke("i cast use Wisdom Draught")
+        with patch("wisest_wizard.services.items._effect_message", return_value="effect"):
+            await self.invoke("i cast use Wisdom Draught")
         self.assertEqual(
             self.send.await_args.args[0],
-            "Used Wisdom Draught. The draught grants a measure of wisdom.\n"
-            "You gained 0.020 wisdom.",
+            "\n".join((translate("items.use.success", item="Wisdom Draught", message="effect"),
+                       translate("items.wisdom.granted", amount=0.02))),
         )
 
     async def test_member_matching_for_item_and_reputation_commands(self) -> None:
@@ -481,7 +504,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
     async def test_item_admin_commands_require_administrator_permission(self) -> None:
         self.author.guild_permissions = SimpleNamespace(administrator=False)
         await self.invoke("i cast spawn item 2 1 Moonpetal")
-        self.send.assert_awaited_once_with("You do not have permission to cast this spell.")
+        self.send.assert_awaited_once_with(translate("errors.user_permissions"))
         self.assertEqual(await self.bot.items.list_inventory(10, 2), [])
 
     async def test_unloading_wisdom_removes_its_check_subcommand(self) -> None:
@@ -514,7 +537,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
                 await self.invoke(content)
                 called.assert_awaited_once_with(*expected)
         await self.invoke("cast route target")
-        self.assertIn("Missing required argument", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("errors.missing_argument", name="text"))
         self.assertIs(self.bot.get_command("route target"), route_target)
         self.assertIs(self.bot.get_command("ROUTE TO"), route_target)
         self.bot.remove_command("route target")
@@ -533,7 +556,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(content=content):
                 self.send.reset_mock()
                 await self.invoke(content)
-                self.send.assert_awaited_once_with("You cannot use this command here.")
+                self.send.assert_awaited_once_with(translate("errors.check_failed"))
         called.assert_not_awaited()
 
     async def test_phrase_aliases_share_discord_cooldown(self) -> None:
@@ -550,7 +573,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke("cast la")
         called.assert_awaited_once()
         self.send.assert_awaited_once_with(
-            "The command failed unexpectedly. The error has been logged."
+            translate("errors.unexpected")
         )
 
     async def test_normal_discord_groups_still_work(self) -> None:
@@ -585,6 +608,25 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             self.bot.add_command(conflict)
         self.assertIsNone(self.bot.get_command("another"))
 
+    async def test_group_registration_rejects_existing_top_level_phrase(self) -> None:
+        @commands.command(name="new group child")
+        async def existing(ctx: commands.Context) -> None:
+            pass
+
+        @commands.group(name="new group")
+        async def group(ctx: commands.Context) -> None:
+            pass
+
+        @group.command(name="child")
+        async def child(ctx: commands.Context) -> None:
+            pass
+
+        self.bot.add_command(existing)
+        with self.assertRaises(commands.CommandRegistrationError):
+            self.bot.add_command(group)
+        self.assertIs(self.bot.get_command("new group child"), existing)
+        self.assertIsNone(self.bot.get_command("new group"))
+
     async def test_wisdom_phrases_point_to_one_command(self) -> None:
         command = self.bot.get_command("check wisdom")
         self.assertIsNotNone(command)
@@ -593,7 +635,7 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.bot.get_command("check wisdomish"))
         await self.invoke("cast check wisdomish")
         self.send.assert_awaited_with(
-            "What would you like to check? Use `cast help check` to see the available checks."
+            translate("core.check.prompt", prefix="cast ")
         )
 
     async def test_cast_rep_resolves_partial_name_and_shares_cooldown(self) -> None:
@@ -601,36 +643,36 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke("i cast +rep alex")
             self.assertEqual(await self.bot.wisdom.get_value(10, 2), 1)
             await self.invoke("i cast -rep sasha")
-            self.assertEqual(self.send.await_args.args[0], "You can + or - rep again in 24 hours.")
+            self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.cooldown", duration=format_duration(86400)))
         self.assertEqual(await self.bot.wisdom.get_value(10, 3), 0)
 
     async def test_bot_reputation_can_be_changed_and_checked_without_decay(self) -> None:
         with patch("wisest_wizard.services.wisdom._current_time", return_value=1000):
             await self.invoke("i cast +rep wizardbot")
-            self.assertEqual(self.send.await_args.args[0], "<@999> gained 1.000 wisdom.")
+            self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.gained", name="<@999>", amount=1))
             self.assert_target_mention(999)
         with patch("wisest_wizard.services.wisdom._current_time", return_value=1000 + 365 * 86400):
             await self.invoke("i cast check wisdom <@999>")
-            self.assertEqual(self.send.await_args.args[0], "Wizard's wisdom is 1.000.")
+            self.assertEqual(self.send.await_args.args[0], translate("wisdom.check.bot_value", name="Wizard", value=1))
             self.author = member(6, "Other")
             await self.invoke("i cast -rep 999")
-            self.assertEqual(self.send.await_args.args[0], "<@999> lost 1.000 wisdom.")
+            self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.lost", name="<@999>", amount=1))
             self.assertEqual(await self.bot.wisdom.get_value(10, 999), 0)
 
     async def test_check_wisdom_target_is_limited_to_this_bot(self) -> None:
         await self.invoke("i cast check wisdom alex")
-        self.assertEqual(self.send.await_args.args[0], "You can only check your own wisdom or the bot's wisdom.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.check.bot_only"))
         await self.invoke("i cast check wisdom helperbot")
-        self.assertEqual(self.send.await_args.args[0], "You can only check your own wisdom or the bot's wisdom.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.check.bot_only"))
         await self.invoke("i cast check wis wizardbot")
-        self.assertEqual(self.send.await_args.args[0], "Wizard's wisdom is 0.000.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.check.bot_value", name="Wizard", value=0))
         self.assertEqual(self.send.await_args.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
 
     async def test_bot_reputation_shares_giver_cooldown_with_human_targets(self) -> None:
         await self.invoke("i cast +rep <@999>")
         self.assert_target_mention(999)
         await self.invoke("i cast +rep alex")
-        self.assertEqual(self.send.await_args.args[0], "You can + or - rep again in 24 hours.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.cooldown", duration=format_duration(86400)))
         self.assertEqual(await self.bot.wisdom.get_value(10, 2), 0)
 
     async def test_rep_cooldown_displays_remaining_units(self) -> None:
@@ -638,14 +680,14 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
             current_time.return_value = 1000
             await self.invoke("i cast +rep alex")
             for remaining, expected in (
-                (3661, "1 hour, 1 minute, 1 second"),
-                (61, "1 minute, 1 second"),
-                (0.25, "1 second"),
+                (3661, translate("duration.separator").join((translate("duration.hour.one", count=1), translate("duration.minute.one", count=1), translate("duration.second.one", count=1)))),
+                (61, translate("duration.separator").join((translate("duration.minute.one", count=1), translate("duration.second.one", count=1)))),
+                (0.25, translate("duration.second.one", count=1)),
             ):
                 with self.subTest(remaining=remaining):
                     current_time.return_value = 1000 + 86400 - remaining
                     await self.invoke("i cast -rep sasha")
-                    self.send.assert_awaited_with(f"You can + or - rep again in {expected}.")
+                    self.send.assert_awaited_with(translate("wisdom.rep.cooldown", duration=expected))
 
     async def test_negative_rep(self) -> None:
         await self.bot.wisdom.change_reputation(10, 5, 2, 1)
@@ -654,28 +696,28 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_translated_reputation_results(self) -> None:
         await self.invoke("i cast +rep alex")
-        self.assertEqual(self.send.await_args.args[0], "<@2> gained 1.000 wisdom.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.gained", name="<@2>", amount=1))
         self.author = member(6, "Other")
         await self.invoke("i cast -rep alex")
-        self.assertEqual(self.send.await_args.args[0], "<@2> lost 1.000 wisdom.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.lost", name="<@2>", amount=1))
         self.author = member(7, "Third")
         await self.invoke("i cast -rep alex")
         self.assertEqual(
             self.send.await_args.args[0],
-            "<@2> has no wisdom to lose. What an utter fool. I genuinely never expected this to happen.",
+            translate("wisdom.rep.empty", name="<@2>"),
         )
 
     async def test_translated_check_and_health_messages(self) -> None:
         await self.invoke("i cast check")
         self.send.assert_awaited_with(
-            "What would you like to check? Use `i cast help check` to see the available checks."
+            translate("core.check.prompt", prefix="i cast ")
         )
         await self.invoke("i cast health")
-        self.send.assert_awaited_with("The wizard is awake; persistence is ready.")
+        self.send.assert_awaited_with(translate("core.health.ready"))
         with patch.object(self.database, "ping", side_effect=DatabaseError("test")):
             with self.assertLogs("wisest_wizard.cogs.core", level="ERROR"):
                 await self.invoke("i cast health")
-        self.send.assert_awaited_with("The bot is online, but persistence is unavailable.")
+        self.send.assert_awaited_with(translate("core.health.unavailable"))
 
     async def test_old_command_forms_do_not_invoke_commands(self) -> None:
         for content in ("cast karma", "i cast karma", "+rep AlexBates", "-rep AlexBates"):
@@ -693,11 +735,11 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_self_and_bot_targets_do_not_consume_cooldown(self) -> None:
         await self.invoke("i cast +rep notfound")
-        self.assertEqual(self.send.await_args.args[0], "No member matched that name.")
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.member.name_not_found"))
         await self.invoke("i cast +rep giver")
-        self.assertIn("yourself", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.self"))
         await self.invoke("i cast +rep helper")
-        self.assertIn("machine", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.bot"))
         await self.invoke("i cast +rep sasha")
         self.assertEqual(await self.bot.wisdom.get_value(10, 3), 1)
 
@@ -716,50 +758,53 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dms_and_missing_arguments_are_rejected(self) -> None:
         await self.invoke("i cast check wisdom", guild=None)
-        self.assertIn("only tracked inside a server", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.check.server_only"))
         await self.invoke("i cast +rep alex", guild=None)
-        self.assertIn("only be given inside a server", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("wisdom.rep.server_only"))
         await self.invoke("i cast +rep")
-        self.assertIn("Missing required argument", self.send.await_args.args[0])
+        self.assertEqual(self.send.await_args.args[0], translate("errors.missing_argument", name="target"))
         self.assertEqual(await self.bot.wisdom.get_value(10, 2), 0)
 
     async def test_help_uses_catalog_for_descriptions_and_generated_text(self) -> None:
         await self.invoke("i cast help")
         page = self.channel.send.await_args.args[0]
-        self.assertIn("Commands:", page)
-        self.assertIn("**Core:**", page)
-        self.assertIn("**Wisdom:**", page)
-        self.assertNotIn("**Core:**\n\n", page)
-        self.assertNotIn("**Wisdom:**\n\n", page)
-        core_commands = page.split("**Core:**", maxsplit=1)[1].split(
-            "**Wisdom:**", maxsplit=1
+        self.assertIn(translate("help.commands_heading"), page)
+        core_heading = f"**{translate('help.category.core')}:**"
+        wisdom_heading = f"**{translate('help.category.wisdom')}:**"
+        other_heading = f"**\u200b{translate('help.no_category')}:**"
+        self.assertIn(core_heading, page)
+        self.assertIn(wisdom_heading, page)
+        self.assertNotIn(f"{core_heading}\n\n", page)
+        self.assertNotIn(f"{wisdom_heading}\n\n", page)
+        core_commands = page.split(core_heading, maxsplit=1)[1].split(
+            wisdom_heading, maxsplit=1
         )[0]
         self.assertIn("- `check`", core_commands)
-        wisdom_commands = page.split("**Wisdom:**", maxsplit=1)[1].split(
-            "**\u200bOther:**", maxsplit=1
+        wisdom_commands = page.split(wisdom_heading, maxsplit=1)[1].split(
+            other_heading, maxsplit=1
         )[0]
         self.assertNotIn("- `check`", wisdom_commands)
         self.assertNotIn("Cog", page)
         self.assertNotIn("```", page)
         self.assertIn("- `health` -", page)
-        self.assertIn("Shows this message", page)
-        self.assertIn("Report whether the bot and its persistence layer are ready.", page)
-        self.assertIn("The bots prefix is `i cast `!", page)
+        self.assertIn(translate("help.command"), page)
+        self.assertIn(translate("help.health"), page)
+        self.assertIn(translate("help.ending_note", prefix="i cast ", command="help"), page)
         self.channel.send.reset_mock()
         await self.invoke("i cast help +rep")
         page = self.channel.send.await_args.args[0]
-        self.assertIn("Commend the wise with `i cast +rep username`.", page)
-        self.assertIn("Command:", page)
+        self.assertIn(translate("help.positive_rep"), page)
+        self.assertIn(translate("help.command_heading"), page)
         self.assertIn("`i cast +rep`", page)
-        self.assertIn("Arguments:", page)
-        self.assertIn("No description given", page)
+        self.assertIn(translate("help.arguments_heading"), page)
+        self.assertIn(translate("help.argument_no_description"), page)
         self.assertNotIn("```", page)
 
     async def test_help_lookup_errors_use_catalog(self) -> None:
         for content, expected in (
-            ("i cast help unknown", 'No command called "unknown" found.'),
-            ("i cast help check unknown", 'Command "check" has no subcommand named unknown'),
-            ("i cast help hello unknown", 'Command "hello" has no subcommands.'),
+            ("i cast help unknown", translate("help.command_not_found", name="unknown")),
+            ("i cast help check unknown", translate("help.subcommand_not_found", command="check", name="unknown")),
+            ("i cast help hello unknown", translate("help.no_subcommands", command="hello")),
         ):
             with self.subTest(content=content):
                 self.channel.send.reset_mock()

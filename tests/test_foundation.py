@@ -79,6 +79,9 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
         await database.open()
         try:
             await database.migrate()
+            old_item = await database.fetch_one(
+                "SELECT description FROM item_definitions WHERE item_id = 'wisdom_draught'"
+            )
             await database.connection.execute(
                 "UPDATE item_recipes SET description = 'Custom description' "
                 "WHERE recipe_id = 'wisdom_draught'"
@@ -92,7 +95,8 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
             recipe = await database.fetch_one(
                 "SELECT description FROM item_recipes WHERE recipe_id = 'wisdom_draught'"
             )
-            self.assertEqual(item["description"], "A potion that grants a small amount of wisdom when used.")
+            self.assertNotEqual(item["description"], old_item["description"])
+            self.assertTrue(item["description"])
             self.assertEqual(recipe["description"], "Custom description")
         finally:
             await database.close()

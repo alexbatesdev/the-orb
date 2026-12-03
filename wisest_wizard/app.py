@@ -24,6 +24,16 @@ logger = logging.getLogger(__name__)
 PREFIXES = ("i cast ", "cast ")
 
 
+def _expanded_phrases(
+    phrase: str, command: commands.Command
+) -> set[str]:
+    phrases = {phrase.casefold()}
+    if isinstance(command, commands.Group):
+        for child_name, child in command.all_commands.items():
+            phrases.update(_expanded_phrases(f"{phrase} {child_name}", child))
+    return phrases
+
+
 def get_prefix(bot: commands.Bot, message: discord.Message) -> str | tuple[str, ...]:
     content = message.content
     for prefix in PREFIXES:
@@ -65,6 +75,13 @@ class WizardBot(commands.Bot):
         for phrase in (command.name, *command.aliases):
             if not phrase or phrase != " ".join(phrase.split()):
                 raise ValueError(f"Command phrase must use single spaces between words: {phrase!r}")
+        existing: set[str] = set()
+        for name, registered in self.all_commands.items():
+            existing.update(_expanded_phrases(name, registered))
+        for phrase in (command.name, *command.aliases):
+            collisions = existing.intersection(_expanded_phrases(phrase, command))
+            if collisions:
+                raise commands.CommandRegistrationError(sorted(collisions)[0])
         super().add_command(command)
 
     async def get_context(
