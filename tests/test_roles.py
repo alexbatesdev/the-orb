@@ -167,10 +167,10 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         await self.roles.set_special(10, "robe", 30, 7)
         await self.roles.set_special(10, "robe", 20, 7, remove=True)
         self.assertEqual(await self.roles.special_roles(10), {
-            "banished": {30}, "statue": set(), "robe": {30},
+            "banished": {30}, "robe": {30},
         })
         self.assertEqual(await self.roles.special_roles(11), {
-            "banished": set(), "statue": set(), "robe": set(),
+            "banished": set(), "robe": set(),
         })
         self.assertIsNone(await self.roles.default_role(11))
         audit = await self.database.fetch_all("SELECT action FROM audit_log")

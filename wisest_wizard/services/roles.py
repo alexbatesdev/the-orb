@@ -98,7 +98,7 @@ class RoleService:
         rows = await self.database.fetch_all(
             "SELECT purpose, role_id FROM special_roles WHERE guild_id = ?", (str(guild_id),)
         )
-        result: dict[str, set[int]] = {"banished": set(), "statue": set(), "robe": set()}
+        result: dict[str, set[int]] = {"banished": set(), "robe": set()}
         for row in rows:
             result[row["purpose"]].add(int(row["role_id"]))
         return result
@@ -107,7 +107,7 @@ class RoleService:
         self, guild_id: int, purpose: str, role_id: int | None, actor_id: int,
         *, remove: bool = False,
     ) -> None:
-        if purpose not in {"banished", "statue", "robe"}:
+        if purpose not in {"banished", "robe"}:
             raise ValueError("Invalid special role purpose")
         if purpose == "robe" and role_id is None:
             raise ValueError("A robe role is required")

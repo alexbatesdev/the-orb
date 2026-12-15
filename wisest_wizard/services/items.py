@@ -70,6 +70,7 @@ class ItemUseResult:
     wisdom: WisdomRewardResult | None
     consumed: bool
     retry_after: float = 0.0
+    role_grant_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -328,8 +329,19 @@ class ItemService:
                 trigger = ItemTrigger(definition["effect_trigger"])
             except ValueError as error:
                 raise ItemOperationError("invalid_effect_configuration") from error
-            if trigger is not ItemTrigger.ON_USE or effect["kind"] == "unsupported":
+            role_id = _role_id_for_guild(effect, guild_id)
+            if trigger is not ItemTrigger.ON_USE or (
+                effect["kind"] in {"unsupported", "role_grant"} and role_id is None
+            ):
                 raise ItemOperationError("unsupported")
+
+            if instance_id is None:
+                owned = await (await connection.execute(
+                    "SELECT quantity FROM inventory_stacks WHERE guild_id = ? AND owner_id = ? AND item_id = ?",
+                    (str(guild_id), str(owner_id), definition["item_id"]),
+                )).fetchone()
+                if owned is None or owned["quantity"] < 1:
+                    raise ItemOperationError("item_not_owned")
 
             if definition["cooldown_seconds"]:
                 cooldown = await self.cooldowns.acquire_in_transaction(
@@ -346,7 +358,11 @@ class ItemService:
                         "item_cooldown", retry_after=cooldown.retry_after
                     )
 
-            message = _effect_message(effect)
+            message = (
+                ""
+                if effect["kind"] in {"unsupported", "role_grant"}
+                else _effect_message(effect)
+            )
             reward = None
             if effect["kind"] == "wisdom_reward":
                 effect_event = InteractionEvent(
@@ -389,7 +405,120 @@ class ItemService:
                 {"item_name": item_label, "consumed": consumed},
                 timestamp,
             )
-        return ItemUseResult(item_label, message, reward, consumed)
+            if role_id is not None:
+                await connection.execute(
+                    """INSERT INTO item_role_grants
+                       (operation_id, guild_id, user_id, role_id, item_name, status, created_at)
+                       VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+                    (operation_id, str(guild_id), str(owner_id), role_id,
+                     item_label, timestamp),
+                )
+        return ItemUseResult(
+            item_label, message, reward, consumed,
+            role_grant_id=operation_id if role_id is not None else None,
+        )
+
+    async def set_role_effect(
+        self, guild_id: int, actor_id: int, item_selector: str, role_id: int | None
+    ) -> None:
+        _validate_identity(guild_id, actor_id)
+        async with self.database.transaction() as connection:
+            definition = await self._definition_by_selector(connection, _required_name(item_selector))
+            if definition is None:
+                raise ItemOperationError("item_not_found")
+            effect = _parse_effect(definition["effect_json"])
+            if role_id is None:
+                if effect["kind"] != "role_grant":
+                    return
+                role_ids = dict(effect["role_ids"])
+                role_ids.pop(str(guild_id), None)
+            else:
+                role_ids = (
+                    dict(effect["role_ids"])
+                    if effect["kind"] == "role_grant"
+                    else {}
+                )
+                role_ids[str(guild_id)] = str(role_id)
+            updated_effect = {"kind": "role_grant", "role_ids": role_ids}
+            await connection.execute(
+                "UPDATE item_definitions SET effect_json = ? WHERE item_id = ?",
+                (
+                    json.dumps(updated_effect, separators=(",", ":"), sort_keys=True),
+                    definition["item_id"],
+                ),
+            )
+            await self.audit.record_in_transaction(
+                connection, "items.role_effect.set", actor_id, guild_id=guild_id,
+                target_type="item", target_id=definition["item_id"],
+                details={"role_id": role_id},
+            )
+
+    async def get_role_effect(self, guild_id: int, item_selector: str) -> int | None:
+        async with self.database.read_transaction() as connection:
+            definition = await self._definition_by_selector(connection, _required_name(item_selector))
+            if definition is None:
+                raise ItemOperationError("item_not_found")
+            role_id = _role_id_for_guild(
+                _parse_effect(definition["effect_json"]), guild_id
+            )
+            return int(role_id) if role_id is not None else None
+
+    async def create_role_item(
+        self, guild_id: int, actor_id: int, item_id: str, name: str,
+        role_id: int, consume: bool,
+    ) -> None:
+        _validate_identity(guild_id, actor_id)
+        item_id = _required_name(item_id)
+        name = _required_name(name)
+        async with self.database.transaction() as connection:
+            existing = await (await connection.execute(
+                "SELECT 1 FROM item_definitions WHERE item_id = ? OR name = ?",
+                (item_id, name),
+            )).fetchone()
+            if existing is not None:
+                raise ItemOperationError("item_exists")
+            await connection.execute(
+                """INSERT INTO item_definitions
+                   (item_id, name, description, category, stackable, consume_on_use, effect_json, value)
+                   VALUES (?, ?, '', 'other', 1, ?, ?, 0)""",
+                (
+                    item_id,
+                    name,
+                    int(consume),
+                    json.dumps(
+                        {"kind": "role_grant", "role_ids": {str(guild_id): str(role_id)}},
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                ),
+            )
+            await self.audit.record_in_transaction(
+                connection, "items.role_item.create", actor_id, guild_id=guild_id,
+                target_type="item", target_id=item_id,
+                details={"role_id": role_id, "consume": consume},
+            )
+
+    async def pending_role_grants(self, guild_id: int, user_id: int) -> list[aiosqlite.Row]:
+        return await self.database.fetch_all(
+            """SELECT operation_id, role_id, item_name FROM item_role_grants
+               WHERE guild_id = ? AND user_id = ? AND status = 'pending'
+               ORDER BY created_at, operation_id""",
+            (str(guild_id), str(user_id)),
+        )
+
+    async def complete_role_grant(self, guild_id: int, user_id: int, operation_id: str) -> None:
+        async with self.database.transaction() as connection:
+            cursor = await connection.execute(
+                """UPDATE item_role_grants SET status = 'completed'
+                   WHERE guild_id = ? AND user_id = ? AND operation_id = ? AND status = 'pending'""",
+                (str(guild_id), str(user_id), operation_id),
+            )
+            if cursor.rowcount:
+                await self.audit.record_in_transaction(
+                    connection, "items.role_grant.completed", user_id, guild_id=guild_id,
+                    target_type="member", target_id=user_id,
+                    details={"operation_id": operation_id},
+                )
 
     async def spawn(
         self,
@@ -826,6 +955,22 @@ def _parse_effect(effect_json: str) -> dict[str, Any]:
     elif kind == "wisdom_reward":
         if set(effect) != {"kind"}:
             raise ItemOperationError("invalid_effect_configuration")
+    elif kind == "role_grant":
+        role_ids = effect.get("role_ids")
+        if (
+            set(effect) != {"kind", "role_ids"}
+            or not isinstance(role_ids, dict)
+            or any(
+                not isinstance(guild_id, str)
+                or not guild_id.isdigit()
+                or int(guild_id) < 1
+                or not isinstance(role_id, str)
+                or not role_id.isdigit()
+                or int(role_id) < 1
+                for guild_id, role_id in role_ids.items()
+            )
+        ):
+            raise ItemOperationError("invalid_effect_configuration")
     elif kind == "unsupported":
         if set(effect) != {"kind", "reason"} or effect.get("reason") not in {
             "phase3",
@@ -845,6 +990,12 @@ def _effect_message(effect: dict[str, Any]) -> str:
     if effect["kind"] == "wisdom_reward":
         return "The draught grants a measure of wisdom."
     raise ItemOperationError("unsupported")
+
+
+def _role_id_for_guild(effect: dict[str, Any], guild_id: int) -> str | None:
+    if effect["kind"] != "role_grant":
+        return None
+    return effect["role_ids"].get(str(guild_id))
 
 
 def _valid_message(value: object) -> bool:

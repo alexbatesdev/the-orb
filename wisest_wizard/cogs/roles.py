@@ -115,7 +115,7 @@ class RolesCog(commands.Cog, name=translate("help.category.roles")):
     @has_guild_permissions(administrator=True)
     async def set_special(self, ctx: commands.Context, purpose: str, *, role: discord.Role) -> None:
         purpose = purpose.casefold()
-        if purpose not in {"banished", "statue", "robe"}:
+        if purpose not in {"banished", "robe"}:
             await ctx.send(translate("roles.invalid_purpose"))
             return
         if not self.roles.assignable(role):
@@ -132,7 +132,7 @@ class RolesCog(commands.Cog, name=translate("help.category.roles")):
         self, ctx: commands.Context, purpose: str, role_id: int | None = None
     ) -> None:
         purpose = purpose.casefold()
-        if purpose not in {"banished", "statue", "robe"} or (
+        if purpose not in {"banished", "robe"} or (
             (purpose == "robe") != (role_id is not None)
         ):
             await ctx.send(translate("roles.invalid_purpose"))

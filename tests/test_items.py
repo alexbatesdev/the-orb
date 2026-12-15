@@ -69,6 +69,56 @@ class ItemServiceTests(unittest.IsolatedAsyncioTestCase):
         inventory = await self.items.list_inventory(1, 10)
         self.assertEqual([(entry.name, entry.quantity) for entry in inventory], [("Moonpetal", 2)])
 
+    async def test_role_effect_is_guild_scoped_and_pending_is_atomic(self) -> None:
+        await self.items.create_role_item(1, 900, "role_token", "Role Token", 42, True)
+        definition = await self.database.fetch_one(
+            "SELECT effect_json FROM item_definitions WHERE item_id = 'role_token'"
+        )
+        self.assertEqual(
+            json.loads(definition["effect_json"]),
+            {"kind": "role_grant", "role_ids": {"1": "42"}},
+        )
+        await self.items.spawn(1, 900, 10, "role_token")
+        await self.items.spawn(2, 900, 10, "role_token")
+        with self.assertRaisesRegex(ItemOperationError, "unsupported"):
+            await self.items.use(2, 10, 10, "Role Token")
+        self.assertEqual(await self.quantity(2, 10, "role_token"), 1)
+        result = await self.items.use(1, 10, 10, "Role Token")
+        self.assertTrue(result.consumed)
+        self.assertIsNotNone(result.role_grant_id)
+        self.assertEqual(await self.quantity(1, 10, "role_token"), 0)
+        pending = await self.items.pending_role_grants(1, 10)
+        self.assertEqual([(row["operation_id"], row["role_id"]) for row in pending],
+                         [(result.role_grant_id, "42")])
+        self.assertEqual(await self.items.pending_role_grants(2, 10), [])
+        self.assertEqual(await self.items.pending_role_grants(1, 11), [])
+        with self.assertRaisesRegex(ItemOperationError, "item_not_owned"):
+            await self.items.use(1, 10, 10, "Role Token")
+        self.assertEqual(len(await self.items.pending_role_grants(1, 10)), 1)
+
+    async def test_reusable_role_item_requires_ownership_and_retains_inventory(self) -> None:
+        await self.items.create_role_item(1, 900, "staff", "Magic Staff", 42, False)
+        with self.assertRaisesRegex(ItemOperationError, "item_not_owned"):
+            await self.items.use(1, 10, 10, "Magic Staff")
+        await self.items.spawn(1, 900, 10, "staff")
+        result = await self.items.use(1, 10, 10, "Magic Staff")
+        self.assertFalse(result.consumed)
+        self.assertEqual(await self.quantity(1, 10, "staff"), 1)
+        self.assertEqual(len(await self.items.pending_role_grants(1, 10)), 1)
+
+    async def test_role_grant_record_failure_rolls_back_consumption(self) -> None:
+        await self.items.create_role_item(1, 900, "token", "Token", 42, True)
+        await self.items.spawn(1, 900, 10, "token")
+        async with self.database.transaction() as connection:
+            await connection.execute(
+                """CREATE TRIGGER reject_role_grant BEFORE INSERT ON item_role_grants
+                   BEGIN SELECT RAISE(ABORT, 'test failure'); END"""
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.items.use(1, 10, 10, "Token")
+        self.assertEqual(await self.quantity(1, 10, "token"), 1)
+        self.assertEqual(await self.items.pending_role_grants(1, 10), [])
+
     async def test_give_and_toss_are_atomic_and_ledgered(self) -> None:
         await self.items.spawn(1, 900, 10, "Clear Water", 5)
         result = await self.items.give(1, 10, 10, 20, "Clear Water", 2, now=100)

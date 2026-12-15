@@ -46,6 +46,7 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
                 "0004_wisdom_draught_description.sql",
                 "0005_roles.sql",
                 "0006_repair_roles.sql",
+                "0007_item_role_grants.sql",
             ],
         )
 
@@ -85,7 +86,7 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await roles.restorable_roles(10), {30})
             self.assertIsNone(await roles.initialized_at(10))
             self.assertEqual(await roles.special_roles(10), {
-                "banished": set(), "statue": set(), "robe": set(),
+                "banished": set(), "robe": set(),
             })
             await roles.set_special(10, "robe", 40, 1)
             self.assertEqual((await roles.special_roles(10))["robe"], {40})
@@ -108,6 +109,26 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await roles.default_role(10), 20)
         self.assertEqual((await roles.initialized_at(10)).isoformat(), "2025-01-01T00:00:00+00:00")
         self.assertEqual((await roles.special_roles(10))["robe"], {30})
+
+    async def test_item_role_migration_removes_only_statue_configuration(self) -> None:
+        migrations_dir = Path(self.temp_dir.name) / "pre-item-role"
+        migrations_dir.mkdir()
+        for path in self.database.migrations_dir.glob("000[1-6]*.sql"):
+            shutil.copy2(path, migrations_dir / path.name)
+        database = Database(Path(self.temp_dir.name) / "old-roles.sqlite3", migrations_dir)
+        await database.open()
+        try:
+            await database.migrate()
+            async with database.transaction() as connection:
+                await connection.execute(
+                    "INSERT INTO special_roles VALUES ('10', 'statue', '20'), ('10', 'robe', '30')"
+                )
+            database.migrations_dir = self.database.migrations_dir
+            await database.migrate()
+            roles = RoleService(database, AuditService(database))
+            self.assertEqual(await roles.special_roles(10), {"banished": set(), "robe": {30}})
+        finally:
+            await database.close()
 
     async def test_migrations_fail_if_an_applied_file_is_missing(self) -> None:
         migrations_dir = Path(self.temp_dir.name) / "incomplete-migrations"
