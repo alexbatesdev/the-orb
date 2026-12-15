@@ -804,6 +804,87 @@ class CommandPhraseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(translate("roles.settings_default", default="<@&123>"),
                       self.send.await_args.args[0])
 
+    async def test_role_item_creation_use_and_failed_grant_retry(self) -> None:
+        self.author.guild_permissions.administrator = True
+        self.guild.me.guild_permissions.manage_roles = True
+        role = SimpleNamespace(
+            id=123, name="Wizard", guild=self.guild, managed=False,
+            is_default=lambda: False, is_assignable=lambda: True,
+        )
+        self.guild.get_role = lambda role_id: role if role_id == role.id else None
+        self.guild.fetch_member = AsyncMock(return_value=self.author)
+        self.author.roles = []
+        self.author.add_roles = AsyncMock()
+        with patch.object(commands.RoleConverter, "convert", new_callable=AsyncMock, return_value=role):
+            await self.invoke("i cast create role item Wizard consume wizard_token Wizard Token")
+        await self.bot.items.spawn(10, 1, 1, "wizard_token", 1)
+        self.guild.me.guild_permissions.manage_roles = False
+        with self.assertLogs("wisest_wizard.cogs.items", "WARNING"):
+            await self.invoke("i cast use Wizard Token")
+        self.assertIn(translate("items.role_grant.failed", failed=1), self.send.await_args.args[0])
+        self.assertEqual(await self.bot.items.list_inventory(10, 1), [])
+        self.assertEqual(len(await self.bot.items.pending_role_grants(10, 1)), 1)
+        self.guild.me.guild_permissions.manage_roles = True
+        await self.invoke("i cast retry item roles")
+        self.send.assert_awaited_with(translate("items.role_grant.retry", succeeded=1, failed=0))
+        self.author.add_roles.assert_awaited_once()
+        self.assertEqual(await self.bot.items.pending_role_grants(10, 1), [])
+        await self.invoke("i cast retry item roles")
+        self.send.assert_awaited_with(translate("items.role_grant.retry", succeeded=0, failed=0))
+        self.author.add_roles.assert_awaited_once()
+
+    async def test_set_item_role_replaces_effect_and_cannot_use_unowned_keep_item(self) -> None:
+        self.author.guild_permissions.administrator = True
+        self.guild.me.guild_permissions.manage_roles = True
+        role = SimpleNamespace(
+            id=123, name="Wizard", guild=self.guild, managed=False,
+            is_default=lambda: False, is_assignable=lambda: True,
+        )
+        self.guild.get_role = lambda role_id: role if role_id == 123 else None
+        self.guild.fetch_member = AsyncMock(return_value=self.author)
+        self.author.roles = [role]
+        self.author.add_roles = AsyncMock()
+        with patch.object(commands.RoleConverter, "convert", new_callable=AsyncMock, return_value=role):
+            await self.invoke("i cast set item role Wizard security_scroll")
+            await self.invoke("i cast create role item Wizard keep staff Wizard Staff")
+        await self.invoke("i cast check item role security_scroll")
+        self.assertEqual(self.send.await_args.args[0], translate(
+            "items.role_grant.configured", item="security_scroll", role="<@&123>"
+        ))
+        await self.invoke("i cast use Wizard Staff")
+        self.send.assert_awaited_with(translate("items.errors.item_not_owned"))
+        await self.bot.items.spawn(10, 1, 1, "security_scroll")
+        await self.invoke("i cast use Security Scroll")
+        self.assertIn(translate("items.role_grant.success"), self.send.await_args.args[0])
+        self.assertNotIn("security scroll, it reads", self.send.await_args.args[0])
+        self.author.add_roles.assert_not_awaited()
+        self.assertEqual(await self.bot.items.pending_role_grants(10, 1), [])
+        await self.invoke("i cast clear item role security_scroll")
+        await self.invoke("i cast check item role security_scroll")
+        self.assertEqual(self.send.await_args.args[0], translate(
+            "items.role_grant.not_configured", item="security_scroll"
+        ))
+        self.assertEqual(await self.bot.items.pending_role_grants(10, 1), [])
+
+    async def test_item_role_discord_error_remains_pending(self) -> None:
+        self.guild.me.guild_permissions.manage_roles = True
+        role = SimpleNamespace(
+            id=123, name="Wizard", guild=self.guild, managed=False,
+            is_default=lambda: False, is_assignable=lambda: True,
+        )
+        self.guild.get_role = lambda role_id: role if role_id == role.id else None
+        self.guild.fetch_member = AsyncMock(return_value=self.author)
+        self.author.roles = []
+        self.author.add_roles = AsyncMock(side_effect=discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"), "denied"
+        ))
+        await self.bot.items.create_role_item(10, 1, "token", "Token", 123, True)
+        await self.bot.items.spawn(10, 1, 1, "token")
+        with self.assertLogs("wisest_wizard.cogs.items", "ERROR"):
+            await self.invoke("i cast use Token")
+        self.assertIn(translate("items.role_grant.failed", failed=1), self.send.await_args.args[0])
+        self.assertEqual(len(await self.bot.items.pending_role_grants(10, 1)), 1)
+
     async def test_help_uses_catalog_for_descriptions_and_generated_text(self) -> None:
         await self.invoke("i cast help")
         page = self.channel.send.await_args.args[0]

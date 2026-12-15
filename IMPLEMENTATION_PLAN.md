@@ -72,7 +72,8 @@ reward service rather than creating their own unrelated reward calculations.
 
 The shared role service provides per-server default roles for human joins,
 explicit bulk synchronization, opt-in restoration of saved member roles, and
-configurable banished, statue, and robe role IDs. See the README for commands,
+configurable banished and robe role IDs. Item role assignment is represented
+as a `role_grant` item effect. See the README for commands,
 permissions, recovery behavior, and offline limitations. The configured
 gameplay roles do not themselves implement the Phase 3 mechanics below.
 
@@ -146,7 +147,6 @@ around the item system.
 - Create and manage the banished role.
 - Restrict banished users to the abyss channel.
 - Add pocket dimensions as temporary threads.
-- Add the giant gold statue and its role effect.
 - Add colored robes and role-color handling.
 
 Use the shared role service and configured role IDs for these mechanics.

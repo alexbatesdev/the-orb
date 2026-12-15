@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 import time
 
@@ -16,12 +18,15 @@ from wisest_wizard.services.items import (
     ItemOperationError,
     ItemService,
 )
+from wisest_wizard.services.roles import RoleService
 
 
 _QUANTITY_SUFFIX = re.compile(r"^(?P<name>.+?)\s+(?P<quantity>-?[0-9]+)$")
+logger = logging.getLogger(__name__)
 _INVENTORY_PAGE_LIMIT = 1024
 _ITEM_ERROR_MESSAGES = {
     "item_not_found": translate("items.errors.item_not_found"),
+    "item_exists": translate("items.errors.item_exists"),
     "item_not_owned": translate("items.errors.item_not_owned"),
     "unique_quantity": translate("items.errors.unique_quantity"),
     "insufficient_quantity": translate("items.errors.insufficient_quantity"),
@@ -150,6 +155,7 @@ class ItemsCog(commands.Cog, name=translate("help.category.items")):
         self.items = items
         self.crafting = crafting
         self.check_command = check_command
+        self._role_grant_locks: dict[tuple[int, int], asyncio.Lock] = {}
         self._self_gift_right_to_left: set[tuple[int, int]] = set()
         self.check_inventory_command = commands.Command(
             ItemsCog.check_inventory,
@@ -307,6 +313,14 @@ class ItemsCog(commands.Cog, name=translate("help.category.items")):
             item=result.item_name,
             message=result.message,
         )
+        if result.role_grant_id is not None:
+            succeeded, failed = await self._grant_pending_roles(
+                guild, ctx.author.id, operation_id=result.role_grant_id
+            )
+            response += "\n" + (
+                translate("items.role_grant.success") if succeeded
+                else translate("items.role_grant.failed", failed=failed)
+            )
         if result.wisdom is not None and result.wisdom.granted:
             response = "\n".join(
                 (
@@ -318,6 +332,109 @@ class ItemsCog(commands.Cog, name=translate("help.category.items")):
                 )
             )
         await ctx.send(response, allowed_mentions=discord.AllowedMentions.none())
+
+    async def _grant_pending_roles(
+        self, guild: discord.Guild, user_id: int, *, operation_id: str | None = None
+    ) -> tuple[int, int]:
+        lock = self._role_grant_locks.setdefault((guild.id, user_id), asyncio.Lock())
+        async with lock:
+            pending = await self.items.pending_role_grants(guild.id, user_id)
+            pending = [row for row in pending if operation_id is None or row["operation_id"] == operation_id]
+            if not pending:
+                return 0, 0
+            try:
+                member = await guild.fetch_member(user_id)
+            except discord.HTTPException:
+                logger.exception("Could not fetch member %s to grant item roles in guild %s",
+                                 user_id, guild.id)
+                return 0, len(pending)
+            succeeded = failed = 0
+            for grant in pending:
+                role = guild.get_role(int(grant["role_id"]))
+                if role is None or not RoleService.assignable(role):
+                    logger.warning("Cannot grant item role %s in guild %s", grant["role_id"], guild.id)
+                    failed += 1
+                    continue
+                if not any(existing.id == role.id for existing in member.roles):
+                    try:
+                        await member.add_roles(role, reason="Wisest Wizard item effect")
+                    except discord.HTTPException:
+                        logger.exception("Could not grant item role %s in guild %s", role.id, guild.id)
+                        failed += 1
+                        continue
+                await self.items.complete_role_grant(guild.id, user_id, grant["operation_id"])
+                succeeded += 1
+            return succeeded, failed
+
+    @commands.command(name="retry item roles", help=translate("help.retry_item_roles"))
+    @commands.guild_only()
+    async def retry_item_roles(self, ctx: commands.Context) -> None:
+        succeeded, failed = await self._grant_pending_roles(_guild(ctx), ctx.author.id)
+        await ctx.send(translate("items.role_grant.retry", succeeded=succeeded, failed=failed))
+
+    @commands.command(name="set item role", help=translate("help.set_item_role"))
+    @commands.guild_only()
+    @has_guild_permissions(administrator=True)
+    async def set_item_role(self, ctx: commands.Context, role: discord.Role, *, item: str) -> None:
+        if not RoleService.assignable(role):
+            await ctx.send(translate("roles.invalid_role"))
+            return
+        try:
+            await self.items.set_role_effect(_guild(ctx).id, ctx.author.id, item, role.id)
+        except ItemOperationError as error:
+            await ctx.send(_item_error_text(error))
+            return
+        await ctx.send(translate("items.role_grant.configured", item=item, role=role.name),
+                       allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="clear item role", help=translate("help.clear_item_role"))
+    @commands.guild_only()
+    @has_guild_permissions(administrator=True)
+    async def clear_item_role(self, ctx: commands.Context, *, item: str) -> None:
+        try:
+            await self.items.set_role_effect(_guild(ctx).id, ctx.author.id, item, None)
+        except ItemOperationError as error:
+            await ctx.send(_item_error_text(error))
+            return
+        await ctx.send(translate("items.role_grant.cleared", item=item),
+                       allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="check item role", help=translate("help.check_item_role"))
+    @commands.guild_only()
+    @has_guild_permissions(administrator=True)
+    async def check_item_role(self, ctx: commands.Context, *, item: str) -> None:
+        try:
+            role_id = await self.items.get_role_effect(_guild(ctx).id, item)
+        except ItemOperationError as error:
+            await ctx.send(_item_error_text(error))
+            return
+        if role_id is None:
+            response = translate("items.role_grant.not_configured", item=item)
+        else:
+            response = translate("items.role_grant.configured", item=item, role=f"<@&{role_id}>")
+        await ctx.send(response, allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="create role item", help=translate("help.create_role_item"))
+    @commands.guild_only()
+    @has_guild_permissions(administrator=True)
+    async def create_role_item(
+        self, ctx: commands.Context, role: discord.Role, mode: str, item_id: str, *, name: str
+    ) -> None:
+        if mode not in {"consume", "keep"}:
+            await ctx.send(translate("items.role_grant.invalid_mode"))
+            return
+        if not RoleService.assignable(role):
+            await ctx.send(translate("roles.invalid_role"))
+            return
+        try:
+            await self.items.create_role_item(
+                _guild(ctx).id, ctx.author.id, item_id, name, role.id, mode == "consume"
+            )
+        except ItemOperationError as error:
+            await ctx.send(_item_error_text(error))
+            return
+        await ctx.send(translate("items.role_grant.created", item=name),
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="craft", help=translate("help.craft"))
     async def craft(self, ctx: commands.Context, *, arguments: str) -> None:

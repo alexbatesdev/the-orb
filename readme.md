@@ -62,12 +62,11 @@ integrations and `@everyone` cannot be assigned by this system.
 - `i cast retry role restoration USER_ID` retries a current human member's
   pending restoration. Failed or unavailable roles remain pending and are logged;
   fix the bot's permissions or hierarchy, or disallow the role, then retry.
-- `i cast set special role banished @Role` and `i cast set special role statue
-  @Role` configure the future gameplay roles. `i cast set special role robe
-  @Role` adds a robe role; multiple robes can be configured. Use `i cast clear
-  special role banished`, `i cast clear special role statue`, or `i cast clear
+- `i cast set special role banished @Role` configures the future banished role.
+  `i cast set special role robe @Role` adds a robe role; multiple robes can be
+  configured. Use `i cast clear special role banished` or `i cast clear
   special role robe ROLE_ID` to remove settings. These settings do not activate
-  banishment, statue effects, or robes; those remain Phase 3 work. Future
+  banishment or robes; those remain Phase 3 work. Future
   banishment must maintain its own state so leaving cannot bypass it.
 
 The bot saves members' role IDs as roles change and when members leave. On
@@ -82,6 +81,41 @@ the default role. The bot cannot observe a person who both joins and leaves
 while it is offline, or reconstruct role changes made before an offline
 departure. Review restorable roles carefully: their current permissions and
 channel overrides apply on restoration, even if they have changed since opt-in.
+
+### Item role grants
+
+Administrators can create a basic role-granting item without code changes:
+
+```text
+i cast create role item @Role consume item-id Item Name
+i cast create role item @Role keep item-id Reusable Item Name
+```
+
+`consume` removes one item on use; `keep` leaves it in the inventory. Item IDs
+and names are globally unique across the bot, but each role effect is configured
+per server. New items are stackable, have no crafting recipe or description,
+and must be spawned before use.
+
+An administrator can configure a role-grant effect on an existing item,
+replacing its previous effect, or remove that grant:
+
+```text
+i cast set item role @Role item-id-or-exact-name
+i cast check item role item-id-or-exact-name
+i cast clear item role item-id-or-exact-name
+```
+
+The `role_grant` effect and its per-server role IDs are stored in the item's
+`effect_json`. The configured role is granted once to the person who uses the
+item; it is not continually enforced or automatically removed. It is restored
+on rejoin only if separately opted into role restoration. If the role is
+already held, the grant is complete without another Discord change. Item use,
+consumption and the pending grant delivery record are saved together before
+Discord is contacted. If the grant fails, the item is not refunded; fix the
+role, hierarchy or permissions and the user can run `i cast retry item roles`.
+Changing or clearing an item effect does not cancel already-pending grants. A
+retry may grant the role if it was removed after a previous Discord success but
+before completion was recorded.
 
 ## Wisdom
 
@@ -307,7 +341,6 @@ from upgrades or equipment are a future possibility, not implemented yet.
     - spell tomes (fun commands locked behind reading the tomes)
       - uwu, explosion, roll, summon cat
       - The more annoying or intrusive a spell, the more expensive it is in the shop currency (Gold)
-    - giant gold statue (birdly statue that gives you a dweeb role)
     - orb (for pondering) 
       - see random visions
     - seance item
